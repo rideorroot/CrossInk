@@ -132,6 +132,7 @@ The Browse Files screen lets you look through the folders on the SD card. The fu
 - **Open Selection:** Press **Confirm** to open a folder or start reading a selected book. Selecting a `.bmp` file will open the image viewer.
 - **Delete Files or Folders:** Hold and release **Confirm** to open the selected file or folder action menu, then choose **Delete**. You will be given an option to either confirm or cancel. Folder deletion is limited to empty folders.
 - **Book Actions:** EPUB and XTC files can also show options such as **Delete Cache**, **Mark Finished**, and **Track Reading Stats** from the same action menu. Turning tracking off for a book keeps its saved stats; it only stops new tracking for that book. Other actions in the menu include renaming and, for books, sending to another nearby reader.
+- **Finished Books:** Folders show how many of the books inside them (including sub-folders) are finished, for example `4/12`; turn this off with **Show Read Count on Folders** under **Settings > System > Files & Cache**.
 
 ### 3.4 Library Screen
 
@@ -375,6 +376,8 @@ Which entries you see depends on your device. Button devices show **Front Button
 - **Reading Stats**: Turn device-wide stats tracking on or off with **Track Reading Stats**. When tracking is on, you also get **Idle Time Threshold** and **All-time Stats** (**Automatic Backups** on devices with a clock, **Backup Now**, and **Reset All-time Stats**). Turning tracking off pauses new per-book and all-time stats but keeps the history and Time Left pace estimates already saved on the device. Stats entries and recorded-stat displays in menus and themes are hidden while tracking is off; the Dashboard can still show a saved Time Left estimate. Turn tracking back on to see the saved history and resume recording. Time and pages from the off period are not added later. See [Reader Features](./reader-features.md#turn-tracking-on-or-off) for per-book controls.
 
 - **WiFi Networks**: Save the Wi-Fi networks the device uses for file transfers and firmware updates.
+
+- **Storage**: Shows how much of the SD card is used, split into **System** (CrossInk data, cache, fonts and other files), **Books** (EPUB, XTC, TXT and Markdown files outside hidden folders) and **Free**.
 
 - **Sync Server**: Account and options for syncing book progress with CrossPoint Sync or a KOReader-compatible server, plus reading stats and clippings on CrossPoint Sync. The sync actions themselves are in [File Transfer](#35-file-transfer-screen). See [Reading Stats Sync](reading-stats-sync.md). **Smart sync** is the default for new setups and settles simple cases for you. Setups migrated from older versions keep **Ask on conflicts**; you can switch **Sync Behavior** at any time.
 

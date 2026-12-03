@@ -10,6 +10,8 @@
 
 #include "TwoSlotFile.h"
 #include "util/StatsStorage.h"
+#include "FinishedBooksStore.h"
+#include "util/FileContentEquals.h"
 
 namespace {
 // Binary layout v1 (11 bytes):
@@ -436,10 +438,13 @@ bool BookReadingStats::save(const std::string& cachePath) const {
   writeLe16(data, 73, paceFractionMillis);
   memcpy(data + STATS_FILE_SIZE_V6, counterId.bytes.data(), counterId.bytes.size());
 
-  return two_slot::write("STATS", statsPath.c_str(), backupPath.c_str(), data, sizeof(data),
+  const bool ok = two_slot::write("STATS", statsPath.c_str(), backupPath.c_str(), data, sizeof(data),
                          [](const uint8_t* bytes, size_t size) {
                            return size == STATS_FILE_SIZE && bytes[0] == STATS_FILE_VERSION && validPaceFraction(bytes);
                          });
+  // CrossInk: keep the finished-books index in sync with every stats save.
+  if (ok) FINISHED_BOOKS.onStatsSaved(cachePath, isCompleted);
+  return ok;
 }
 
 bool BookReadingStats::remove(const std::string& cachePath) {

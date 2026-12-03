@@ -3,6 +3,7 @@
 #include <FileIndex.h>
 #include <FreeInkApp.h>
 #include <FreeInkUIGfxRenderer.h>
+#include <I18n.h>
 
 #include <array>
 #include <atomic>
@@ -44,6 +45,18 @@ class FileBrowserActivity final : public Activity {
   PendingOverlayResume syncReturnResume() const;
   void showFileActionMenu(const std::string& entry, bool ignoreInitialConfirmRelease = false);
   void startRenameFile(const std::string& fullPath, const std::string& entry);
+  void startMoveFile(const std::string& fullPath);
+  void startRenameFolder(const std::string& fullPath, const std::string& entry);
+  void startMoveFolder(const std::string& fullPath);
+  void promptNewFolder();
+  void pickDestinationFolder(const std::string& startPath,
+                             void (*onPicked)(FileBrowserActivity*, const std::string&, const std::string&),
+                             const std::string& sourcePath);
+  static void onFilePicked(FileBrowserActivity* self, const std::string& sourcePath, const std::string& destDir);
+  static void onFolderPicked(FileBrowserActivity* self, const std::string& sourcePath, const std::string& destDir);
+  // Reloads the list and puts the selection on `entryName` (if present).
+  void reloadAndSelect(const std::string& entryName);
+  void showToast(const char* message);
   void renameFile(const std::string& oldPath, const std::string& oldEntry, const std::string& newStem,
                   const std::string& extension);
 
@@ -53,6 +66,8 @@ class FileBrowserActivity final : public Activity {
   bool showFileSelection = true;
 
   bool lockLongPressBack = false;
+  // Set once a slow folder-count walk has shown the loading popup for this load.
+  bool folderCountPopupShown = false;
   bool longPressBackHandled = false;
   bool longPressConfirmHandled = false;
   bool pendingCompletedFeedback = false;
@@ -71,6 +86,11 @@ class FileBrowserActivity final : public Activity {
   freeink::ui::Rect directorySelectRect;
 #endif
   std::vector<std::string> files;
+  // Per-row "finished << 16 | total" for directory rows in `files`; UNKNOWN when
+  // not counted. Kept per activity so a long folder walk cannot evict rows that
+  // are on screen from the shared counts cache.
+  static constexpr uint32_t FOLDER_COUNT_UNKNOWN = 0xFFFFFFFFu;
+  std::vector<uint32_t> folderCounts;
   std::unique_ptr<char[]> fileNameBuffer;
   std::unique_ptr<FileIndex> fileIndex;
   std::unique_ptr<FileIndex::Entry> indexEntry;
@@ -118,9 +138,29 @@ class FileBrowserActivity final : public Activity {
   void loadFilesLocked();
   bool loadFilesIntoVector(size_t cap, bool& overflow);
   size_t entryCount() const;
+  // List rows: the entries plus a trailing "+ New Folder" row where creating
+  // folders makes sense.
+  // Folder pickers also get a "select this folder" row right after the
+  // entries, so they navigate with the same buttons as the normal browser.
+  bool showsNewFolderRow() const;
+  bool showsSelectHereRow() const { return mode == Mode::PickDirectory; }
+  size_t rowCount() const { return entryCount() + (showsSelectHereRow() ? 1 : 0) + (showsNewFolderRow() ? 1 : 0); }
+  bool isSelectHereRow(size_t row) const { return showsSelectHereRow() && row == entryCount(); }
+  bool isNewFolderRow(size_t row) const {
+    return showsNewFolderRow() && row == entryCount() + (showsSelectHereRow() ? 1 : 0);
+  }
+  bool isEntryRow(size_t row) const { return row < entryCount(); }
+  void selectCurrentFolder();
   const char* entryNameAt(size_t row);
   void toggleHiddenFiles();
+  // Fills the folder read-count cache for directory rows (Books mode only).
+  void precomputeFolderReadCounts();
+  void sortLoadedFiles();
+  static void onSlowFolderCountWalk(void* user);
   size_t findEntry(const std::string& name);
+
+  StrId pickTitleId = StrId::STR_SELECT_RECEIVE_FOLDER;
+  StrId pickRowLabelId = StrId::STR_USE_THIS_FOLDER;
 
  public:
 #ifdef SIMULATOR
@@ -137,6 +177,11 @@ class FileBrowserActivity final : public Activity {
                                Mode mode = Mode::Books);
   bool handleFrontlightPanelResult(const FrontlightPanelResult& result) override;
   void onFrontlightPanelClosed() override;
+  // Header text in PickDirectory mode.
+  void setPickTitle(const StrId titleId, const StrId rowLabelId = StrId::STR_USE_THIS_FOLDER) {
+    pickTitleId = titleId;
+    pickRowLabelId = rowLabelId;
+  }
   void onEnter() override;
   void onExit() override;
   void loop() override;

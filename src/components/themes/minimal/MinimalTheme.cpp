@@ -35,6 +35,7 @@
 #include "components/icons/night.h"
 #include "components/icons/streak.h"
 #include "fontIds.h"
+#include "util/LastRead.h"
 
 namespace {
 struct MinimalQuote {
@@ -209,7 +210,8 @@ void drawStatsOverlay(const GfxRenderer& renderer, const GlobalReadingStats& glo
                        readerRegionBottom, inverted);
 
   const int streakRegionTop = coverRect.y + coverRect.height + progressBlockHeight(renderer);
-  const int streakRegionBottom = safe.y + safe.height;
+  // CrossInk: "Last read on ..." as a footnote; the streak row centres above it.
+  const int streakRegionBottom = std::min(safe.y + safe.height, LastRead::drawFootnote(renderer, inverted));
   drawCenteredStatsRow(renderer, StreakIcon, kStatsFooterStreakIconSize, streakBuf, streakRegionTop, streakRegionBottom,
                        inverted);
 }

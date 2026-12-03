@@ -302,14 +302,14 @@ TEST(SupportInfo, BookScalarsMatchReaderClampsAndFallbacks) {
   EXPECT_EQ(b.values[Reader_imageGrayscale], 1);
   EXPECT_EQ(b.values[Reader_lineHeightPercent], 200);
   EXPECT_EQ(b.values[Reader_wordSpacing], 8);
-  EXPECT_EQ(b.values[Reader_screenMarginVertical], 150);
+  EXPECT_EQ(b.values[Reader_screenMarginTop], 150);
   EXPECT_EQ(b.values[Reader_indexingMethod], 1);
   EXPECT_EQ(b.values[Reader_embeddedStyle], 1);
   b.values[Reader_lineHeightPercent] = 0;
-  b.values[Reader_screenMarginHorizontal] = 0;
+  b.values[Reader_screenMarginLeft] = 0;
   normalizeBookValues(b, s.preferences);
   EXPECT_EQ(b.values[Reader_lineHeightPercent], 70);
-  EXPECT_EQ(b.values[Reader_screenMarginHorizontal], 5);
+  EXPECT_EQ(b.values[Reader_screenMarginLeft], 5);
 }
 TEST(SupportInfo, UnresolvedLegacyCustomFontSizeNeverLooksEffective) {
   Snapshot s;

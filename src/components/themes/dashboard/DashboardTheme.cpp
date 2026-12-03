@@ -34,6 +34,7 @@
 #include "components/icons/streak.h"
 #include "components/themes/minimal/CalibratedThemeLayout.h"
 #include "fontIds.h"
+#include "util/LastRead.h"
 
 namespace {
 constexpr int kContentInsetX4 = 20;
@@ -489,15 +490,15 @@ void formatStreakStat(const GlobalReadingStats* globalStats, char* buf, const si
 
 void drawIconLabel(const GfxRenderer& renderer, const uint8_t* icon, const int iconX, const int centerY,
                    const char* label, const int maxTextW, const bool inverted = false) {
-  const std::string visibleLabel = renderer.truncatedText(UI_10_FONT_ID, label, maxTextW);
+  const std::string visibleLabel = renderer.truncatedText(UI_10_FONT_ID, label, std::max(1, maxTextW));
   const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
   if (inverted) {
     renderer.drawIconInverted(icon, iconX, centerY - kFooterIconSize / 2, kFooterIconSize, kFooterIconSize);
   } else {
     renderer.drawIcon(icon, iconX, centerY - kFooterIconSize / 2, kFooterIconSize, kFooterIconSize);
   }
-  renderer.drawText(UI_10_FONT_ID, iconX + kFooterIconSize + kFooterIconTextGap, centerY - lineH / 2,
-                    visibleLabel.c_str(), !inverted);
+  const int textX = iconX + kFooterIconSize + kFooterIconTextGap;
+  renderer.drawText(UI_10_FONT_ID, textX, centerY - lineH / 2, visibleLabel.c_str(), !inverted);
 }
 
 void drawRightAlignedIconLabel(const GfxRenderer& renderer, const uint8_t* icon, const int rightX, const int centerY,
@@ -671,5 +672,8 @@ void DashboardTheme::drawSleepScreen(const GfxRenderer& renderer, const RecentBo
   drawBookCover(renderer, coverRect, book, inverted ? Color::White : Color::Black);
   drawDashboardStats(renderer, layout.stats, stats, progressPercent, showBookStatsForPath(book.path), inverted);
   drawBookText(renderer, layout.text, book, currentChapterTitle, inverted);
-  if (SETTINGS.shouldTrackReadingStats()) drawFooterStats(renderer, layout.footer, globalStats, !inverted);
+  if (SETTINGS.shouldTrackReadingStats()) {
+    drawFooterStats(renderer, layout.footer, globalStats, !inverted);
+    LastRead::drawFootnote(renderer, inverted);
+  }
 }

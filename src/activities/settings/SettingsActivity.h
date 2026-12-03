@@ -63,6 +63,7 @@ enum class SettingAction {
   DownloadFonts,
   TtfRendering,
   ClockSync,
+  StorageInfo,
 };
 
 struct SettingInfo {
@@ -384,6 +385,21 @@ class SettingsActivity final : public Activity {
   freeink::ui::Rect simulatorSafeRect() const { return app.device().safeRect(); }
   SettingAction simulatorActiveSubmenu() const { return activeSubmenu; }
   bool simulatorLanguageDownloadsOpen() const { return languageDownloadsOpen && optionPopup.isActive(); }
+  void simulatorOpenCategory(const int categoryIndex, const StrId focus) {
+    enterCategory(categoryIndex);
+    for (int i = 0; i < settingsCount; ++i) {
+      if ((*currentSettings)[i].nameId == focus) selectedSettingIndex = i + 1;
+    }
+    requestUpdate();
+  }
+  void simulatorOpenSubmenu(const int categoryIndex, const SettingAction action, const StrId focus) {
+    enterCategory(categoryIndex);
+    openSubmenu(action);
+    for (int i = 0; i < settingsCount; ++i) {
+      if ((*currentSettings)[i].nameId == focus) selectedSettingIndex = i + 1;
+    }
+    requestUpdate();
+  }
 #endif
   void onEnter() override;
   void onExit() override;

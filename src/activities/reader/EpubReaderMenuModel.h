@@ -63,6 +63,8 @@ enum class ReaderDrawerPane : uint8_t {
   EnumOptions,
   TtfRendering,
   CharacterSpacing,
+  // Appended: pane values follow declaration order.
+  MarginsSides,
 };
 
 enum class ReaderButtonSliderInput : uint8_t { Next, Previous, Confirm, Back };
@@ -157,6 +159,8 @@ enum class ReaderDrawerCatalogItem : uint8_t {
   NearbyPositionSync,
   SendNearbyBook,
   BookWordHoldAction,
+  // Appended so existing item values stay stable.
+  MarginsSides,
 };
 
 struct ReaderDrawerAvailability {
@@ -200,6 +204,7 @@ constexpr ReaderDrawerCatalog makeReaderDrawerCatalog(const ReaderDrawerAvailabi
 
   auto& layout = catalog[static_cast<size_t>(ReaderDrawerTab::Layout)];
   layout.add(ReaderDrawerCatalogItem::Margins);
+  layout.add(ReaderDrawerCatalogItem::MarginsSides);
   layout.add(ReaderDrawerCatalogItem::Orientation);
   layout.add(ReaderDrawerCatalogItem::Alignment);
   layout.add(ReaderDrawerCatalogItem::Images);
@@ -258,7 +263,8 @@ constexpr ReaderDrawerCatalog makeReaderDrawerCatalog(const ReaderDrawerAvailabi
 
 constexpr bool readerDrawerStepChangesSettings(const ReaderDrawerPane pane) {
   return pane == ReaderDrawerPane::CharacterSpacing || pane == ReaderDrawerPane::Spacing ||
-         pane == ReaderDrawerPane::Margins || pane == ReaderDrawerPane::AutoPageTurn;
+         pane == ReaderDrawerPane::Margins || pane == ReaderDrawerPane::MarginsSides ||
+         pane == ReaderDrawerPane::AutoPageTurn;
 }
 
 constexpr bool readerDrawerPreviewsEnum(const ReaderDrawerCatalogItem row) {
@@ -272,12 +278,12 @@ constexpr bool readerDrawerShowsSamplePreview(const ReaderDrawerPane pane, const
   return (pane == ReaderDrawerPane::Root && tab == ReaderDrawerTab::Font) || pane == ReaderDrawerPane::ReaderFont ||
          pane == ReaderDrawerPane::FontFamily || pane == ReaderDrawerPane::CharacterSpacing ||
          pane == ReaderDrawerPane::Spacing || pane == ReaderDrawerPane::Margins ||
-         (pane == ReaderDrawerPane::EnumOptions && readerDrawerPreviewsEnum(option));
+         pane == ReaderDrawerPane::MarginsSides || (pane == ReaderDrawerPane::EnumOptions && readerDrawerPreviewsEnum(option));
 }
 
 constexpr bool readerDrawerSliderPreviewsText(const ReaderDrawerPane pane) {
   return pane == ReaderDrawerPane::CharacterSpacing || pane == ReaderDrawerPane::Spacing ||
-         pane == ReaderDrawerPane::Margins;
+         pane == ReaderDrawerPane::Margins || pane == ReaderDrawerPane::MarginsSides;
 }
 
 // A landscape body is too short to stack a readable sample above the controls,
@@ -351,8 +357,10 @@ struct ReaderSettingsDraft {
   uint8_t lineHeightPercent = 0;
   uint8_t wordSpacing = 0;
   uint8_t characterSpacing = 5;
-  uint8_t screenMarginVertical = 0;
-  uint8_t screenMarginHorizontal = 0;
+  uint8_t screenMarginTop = 0;
+  uint8_t screenMarginBottom = 0;
+  uint8_t screenMarginLeft = 0;
+  uint8_t screenMarginRight = 0;
   uint8_t orientation = 0;
   uint8_t paragraphAlignment = 0;
   uint8_t textAntiAliasing = 0;

@@ -1,3 +1,24 @@
+## [Custom] - rideorroot fork on top of v2.0.0
+
+### Added
+
+- File Browser folders show how many of their books (including sub-folders) are finished, e.g. "4/12". Toggle it under System > Files & Cache > Show Read Count on Folders.
+- Set reader screen margins separately for the top, bottom, left and right edge, in Settings > Reader > Screen Margins and in the reader menu.
+- Settings > System > Storage shows how the SD card is used, split into System, Books and Free.
+- Sort File Browser folders by author (last name) for books named "<Title> - <Author>": Settings > System > Files & Cache > Sort Files By.
+- File Browser: move books and folders ("Move to..."), rename folders, and create folders from a "New Folder" row.
+- Names typed on the device replace characters the SD card cannot store with readable substitutes.
+- Stats sleep screens show "Last read on <date> <time>" as a small footnote.
+- Controls > Power Button > Wake Hold Time (Instant to 0.5 s).
+
+### Changed
+
+- Home: the folder browser is called Library; the metadata book list is called Search, with Search on the left button and Sort in its menu.
+
+### Fixed
+
+- X3: the board power hold is asserted before the wake check, so waking no longer needs a ~1.5 s press.
+
 ## [v2.0.0] - 2026-11-24
 
 ### Added

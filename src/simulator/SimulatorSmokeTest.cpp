@@ -1,7 +1,7 @@
 #ifdef SIMULATOR
 
 #include "SimulatorSmokeTest.h"
-
+// CrossInk custom feature scenarios.
 #include <Epub.h>
 #include <Epub/WordSpacing.h>
 #include <Epub/parsers/ChapterHtmlSlimParser.h>
@@ -26,14 +26,25 @@
 #include "BookFontSystem.h"
 #include "BookmarkListSmokeTest.h"
 #include "ClippingSelectionSmokeTest.h"
+#include "FinishedBooksStore.h"
 #include "OpdsCatalogSmokeTest.h"
 #include "PluginSmokeTest.h"
 #include "ReadingUploadSmokeTest.h"
 #include "SilentRestart.h"
 #include "StatsUploadSmokeTest.h"
 #include "UpstreamFeatureSmokeTest.h"
+#include "activities/home/BookActions.h"
+#include "activities/home/FileBrowserActivity.h"
+#include "activities/reader/GlobalReadingStats.h"
+#include "activities/settings/StorageActivity.h"
+#include "components/themes/dashboard/DashboardTheme.h"
+#include "components/themes/minimal/MinimalTheme.h"
+#include "util/AuthorSort.h"
 #include "util/DictionaryRegistry.h"
+#include "util/FolderOps.h"
+#include "util/FolderReadCounts.h"
 #include "util/ImageDisplayMode.h"
+#include "util/LastRead.h"
 #include "util/WordSelectNavigator.h"
 #if CROSSINK_SCALABLE_FONTS
 #include <HalScalableFont.h>
@@ -499,8 +510,10 @@ struct SliderOrientationSmokeTest {
     drawer.draft.lineHeightPercent = 100;
     drawer.draft.wordSpacing = WordSpacing::fromLevel(0);
     drawer.draft.characterSpacing = 5;
-    drawer.draft.screenMarginVertical = 20;
-    drawer.draft.screenMarginHorizontal = 20;
+    drawer.draft.screenMarginTop = 20;
+    drawer.draft.screenMarginBottom = 20;
+    drawer.draft.screenMarginLeft = 20;
+    drawer.draft.screenMarginRight = 20;
     drawer.percent = 5000;
     drawer.autoPageTurnIntervalSeconds = 30;
   }
@@ -511,8 +524,7 @@ struct SliderOrientationSmokeTest {
         return drawer.buttonSliderState.focus == 0 ? drawer.draft.lineHeightPercent
                                                    : WordSpacing::level(drawer.draft.wordSpacing);
       case ReaderDrawerPane::Margins:
-        return drawer.buttonSliderState.focus == 0 ? drawer.draft.screenMarginVertical
-                                                   : drawer.draft.screenMarginHorizontal;
+        return drawer.buttonSliderState.focus == 0 ? drawer.draft.screenMarginTop : drawer.draft.screenMarginBottom;
       case ReaderDrawerPane::CharacterSpacing:
         return drawer.draft.characterSpacing;
       case ReaderDrawerPane::AutoPageTurn:
@@ -973,7 +985,8 @@ struct ReaderDrawerLayoutSmokeTest {
 #else
     const auto savedInsets = renderer.getViewableInsets();
     const auto savedOrientation = renderer.getOrientation();
-    const auto savedMargin = SETTINGS.screenMarginHorizontal;
+    const auto savedMargin = SETTINGS.screenMarginLeft;
+    const auto savedMarginRight = SETTINGS.screenMarginRight;
     const auto savedAlignment = SETTINGS.paragraphAlignment;
     renderer.setViewableInsets(ScreenInsets{{{21, 7, 32, 13}}});
     bool valid = true;
@@ -981,14 +994,15 @@ struct ReaderDrawerLayoutSmokeTest {
                                    GfxRenderer::LandscapeClockwise, GfxRenderer::LandscapeCounterClockwise}) {
       renderer.setOrientation(orientation);
       for (const uint8_t margin : {12, 48}) {
-        SETTINGS.screenMarginHorizontal = margin;
+        SETTINGS.screenMarginLeft = margin;
+        SETTINGS.screenMarginRight = margin;
         sdFontSystem.ensureLoaded(renderer);
         const int fontId = SETTINGS.getReaderFontId();
         int top, right, bottom, left;
         renderer.getOrientedViewableTRBL(&top, &right, &bottom, &left);
         const int clockReservation = ReaderUtils::getTopStatusBarReservedHeight(renderer);
         const int y =
-            top + std::max(static_cast<int>(SETTINGS.screenMarginVertical),
+            top + std::max(static_cast<int>(SETTINGS.screenMarginTop),
                            clockReservation > 0 ? clockReservation + ReaderUtils::TOP_STATUS_BAR_TEXT_PADDING : 0);
         const int width = renderer.getScreenWidth() - left - right - margin * 2;
         for (const auto alignment : {CssTextAlign::Left, CssTextAlign::Right}) {
@@ -1056,7 +1070,8 @@ struct ReaderDrawerLayoutSmokeTest {
         }
       }
     }
-    SETTINGS.screenMarginHorizontal = savedMargin;
+    SETTINGS.screenMarginLeft = savedMargin;
+    SETTINGS.screenMarginRight = savedMarginRight;
     SETTINGS.paragraphAlignment = savedAlignment;
     renderer.setViewableInsets(savedInsets);
     renderer.setOrientation(savedOrientation);
@@ -1541,7 +1556,7 @@ struct StatusBarFeatureSmokeTest {
           (next < reader.totalPages && reader.pageOffsets[next] <= offset))
         return false;
       if ((mask & 1) && reader.cachedTopStatusBarHeight != 0) return false;
-      if ((mask & 2) && reader.cachedFooterReservedHeight != SETTINGS.screenMarginVertical) return false;
+      if ((mask & 2) && reader.cachedFooterReservedHeight != SETTINGS.screenMarginBottom) return false;
       capture("txt-hidden-" + std::to_string(mask));
     }
     if (!reader.saveProgress(reader.currentPage)) return false;
@@ -3037,6 +3052,29 @@ enum class SmokeStep : uint8_t {
   ThemeFresh,
   StatusBarEditor,
   StatusBarPicker,
+  ReadMarksRoot,
+  ReadMarksFolder,
+  ReadMarksUnmarked,
+  ReadMarksCountOff,
+  ReadMarksSettingsOpen,
+  ReadMarksSettings,
+  MarginsReader,
+  MarginsSettings,
+  MarginsSettingsOpen,
+  MarginsSettingsShown,
+  SortShown,
+  FolderOpsBrowser,
+  FolderOpsPicker,
+  NewSettingsSleep,
+  NewSettingsSleepShown,
+  NewSettingsPower,
+  NewSettingsPowerShown,
+  NamesHome,
+  NamesSearch,
+  NamesSearchMenu,
+  StorageScan,
+  StorageSystemMenu,
+  StorageSystemMenuShown,
   Done,
 };
 
@@ -3400,6 +3438,7 @@ class SimulatorSmokeTest {
   }
 
   enum class ScriptActionType : uint8_t {
+    Capture,
     Press,
     Release,
     HomeTap,
@@ -3471,6 +3510,8 @@ class SimulatorSmokeTest {
   std::filesystem::file_time_type carouselSecondWrittenAt;
   uint64_t carouselCacheHash = 0;
   uint64_t carouselScreenHash = 0;
+  uint32_t readMarksCompletedBefore = 0;
+  int storageWaitFrames = 0;
   unsigned frontlightLayoutPass = 0;
   unsigned supportPhase = 0;
   std::string priorSupportExport;
@@ -3945,6 +3986,249 @@ class SimulatorSmokeTest {
       fail("Display status bar setting is missing");
     SETTINGS.fromJson(original.as<JsonVariantConst>());
     LOG_INF("SMOKE", "Display status bar migration and persistence passed");
+  }
+
+  // ---- Finished-book marks in the file browser -----------------------------
+  static constexpr const char* READ_MARKS_ROOT = "/Bibliothek";
+  static constexpr const char* READ_MARKS_BOOKS[] = {
+      "/Bibliothek/Fantasy/Der Hobbit.epub",
+      "/Bibliothek/Fantasy/Die Nebel von Avalon.epub",
+      "/Bibliothek/Fantasy/Tolkien/Das Silmarillion.epub",
+      "/Bibliothek/Krimi/Der Name der Rose.epub",
+      "/Bibliothek/Krimi/Mord im Orient-Express.epub",
+      "/Bibliothek/Klassiker/Faust.epub",
+      "/Bibliothek/Einzelband.epub",
+  };
+
+  static void captureReadMarksScreen(const char* name) {
+    const char* output = std::getenv("CROSSINK_SIMULATOR_SMOKE_CAPTURES");
+    if (!output) output = std::getenv("CROSSINK_SIMULATOR_SMOKE_READ_MARKS_CAPTURES");
+    if (!output) return;
+    RenderLock lock;
+    std::filesystem::create_directories(output);
+    const auto path = std::filesystem::path(output) / (std::string(name) + ".pgm");
+    FILE* image = std::fopen(path.c_str(), "wb");
+    if (!image) fail("Cannot create read-marks capture");
+    const int width = renderer.getScreenWidth();
+    const int height = renderer.getScreenHeight();
+    std::fprintf(image, "P5\n%d %d\n255\n", width, height);
+    for (int y = 0; y < height; ++y) {
+      for (int x = 0; x < width; ++x) std::fputc(renderer.isPixelBlack(x, y) ? 0 : 255, image);
+    }
+    std::fclose(image);
+  }
+
+  static void expectFolderCounts(const char* path, const uint16_t finished, const uint16_t total) {
+    FolderReadCounts::Counts counts;
+    if (!FolderReadCounts::compute(path, counts)) fail("Folder counts unavailable for %s", path);
+    if (counts.finished != finished || counts.total != total) {
+      fail("Folder counts for %s: got %u/%u, expected %u/%u", path, counts.finished, counts.total, finished, total);
+    }
+  }
+
+  static void toggleFinished(const char* path, const bool expectFinished) {
+    bool completed = !expectFinished;
+    if (!BookActions::toggleBookCompleted(path, path, completed) || completed != expectFinished) {
+      fail("Could not toggle finished state for %s", path);
+    }
+    if (FINISHED_BOOKS.isFinishedBook(path) != expectFinished) fail("Finished index out of sync for %s", path);
+  }
+
+  void startReadMarksScenario() {
+    SETTINGS.trackReadingStats = 1;
+    SETTINGS.moveFinishedToReadFolder = 0;
+    SETTINGS.fileBrowserFolderReadCount = 1;
+    SETTINGS.hideFileExtension = 1;
+    for (const char* dir : {"/Bibliothek", "/Bibliothek/Fantasy", "/Bibliothek/Fantasy/Tolkien", "/Bibliothek/Krimi",
+                            "/Bibliothek/Klassiker", "/Bibliothek/Leer"}) {
+      if (!Storage.exists(dir) && !Storage.mkdir(dir)) fail("Cannot create %s", dir);
+    }
+    for (const char* book : READ_MARKS_BOOKS) {
+      if (!Storage.writeFile(book, "read-marks fixture")) fail("Cannot create %s", book);
+    }
+    // Text files cannot be marked as finished, so they must not count.
+    if (!Storage.writeFile("/Bibliothek/Klassiker/Notizen.txt", "notes")) fail("Cannot create notes fixture");
+    library::invalidateLibraryIndex();
+
+    readMarksCompletedBefore = GlobalReadingStats::load().completedBooks;
+    toggleFinished("/Bibliothek/Fantasy/Der Hobbit.epub", true);
+    toggleFinished("/Bibliothek/Fantasy/Tolkien/Das Silmarillion.epub", true);
+    toggleFinished("/Bibliothek/Krimi/Der Name der Rose.epub", true);
+    if (GlobalReadingStats::load().completedBooks != readMarksCompletedBefore + 3) {
+      fail("Manual finished marks were not counted in reading stats");
+    }
+    if (!Storage.exists("/.crosspoint/finished_books.bin")) fail("Finished-books index was not written");
+
+    expectFolderCounts("/Bibliothek/Fantasy", 2, 3);
+    expectFolderCounts("/Bibliothek/Fantasy/Tolkien", 1, 1);
+    expectFolderCounts("/Bibliothek/Krimi", 1, 2);
+    expectFolderCounts("/Bibliothek/Klassiker", 0, 1);
+    expectFolderCounts("/Bibliothek/Leer", 0, 0);
+    expectFolderCounts(READ_MARKS_ROOT, 3, 7);
+    LOG_INF("SMOKE", "Read marks: index, stats and folder counts passed");
+  }
+
+  static void verifyFolderOps() {
+    // Name rules shared by rename, new folder and folder rename.
+    struct NameCase {
+      const char* in;
+      const char* out;
+    };
+    for (const auto& c :
+         {NameCase{"Star Wars: Episode I", "Star Wars \xE2\x80\x93 Episode I"},
+          NameCase{"Wer hat Angst?", "Wer hat Angst"}, NameCase{"AC/DC", "AC-DC"},
+          NameCase{"  Psychologie & Denken. ", "Psychologie & Denken"}, NameCase{"Sag \"Hallo\"", "Sag 'Hallo'"}}) {
+      const std::string got = FolderOps::sanitizeUserName(c.in);
+      if (got != c.out) fail("sanitizeUserName('%s') = '%s', expected '%s'", c.in, got.c_str(), c.out);
+    }
+
+    SETTINGS.trackReadingStats = 1;
+    SETTINGS.fileBrowserFolderReadCount = 1;
+    SETTINGS.hideFileExtension = 1;
+    for (const char* dir : {"/Bibliothek", "/Bibliothek/Psychologie", "/Bibliothek/Psychologie/Klassiker"}) {
+      if (!Storage.exists(dir) && !Storage.mkdir(dir)) fail("Cannot create %s", dir);
+    }
+    const char* readBook = "/Bibliothek/Psychologie/Schnelles Denken - Daniel Kahneman.epub";
+    const char* nested = "/Bibliothek/Psychologie/Klassiker/Die Traumdeutung - Sigmund Freud.epub";
+    const char* moneyBook = "/Bibliothek/Psychologie/Rich Dad Poor Dad - Robert Kiyosaki.epub";
+    for (const char* book : {readBook, nested, moneyBook}) {
+      if (!Storage.writeFile(book, "folder-ops fixture")) fail("Cannot create %s", book);
+    }
+    toggleFinished(readBook, true);
+    toggleFinished(nested, true);
+    const uint32_t completedBefore = GlobalReadingStats::load().completedBooks;
+
+    // 1. New folder.
+    std::string finanzen;
+    if (FolderOps::createFolder("/Bibliothek", FolderOps::sanitizeUserName("Finanzen"), finanzen) !=
+            FolderOps::Result::Ok ||
+        finanzen != "/Bibliothek/Finanzen" || !Storage.exists(finanzen.c_str()))
+      fail("createFolder failed");
+    std::string dup;
+    if (FolderOps::createFolder("/Bibliothek", "Finanzen", dup) != FolderOps::Result::Exists)
+      fail("createFolder accepted a duplicate");
+
+    // 2. Move a book; it stays unread, nothing else changes.
+    std::string moved;
+    if (FolderOps::moveFile(moneyBook, finanzen, moved) != FolderOps::Result::Ok ||
+        moved != "/Bibliothek/Finanzen/Rich Dad Poor Dad - Robert Kiyosaki.epub" || Storage.exists(moneyBook) ||
+        !Storage.exists(moved.c_str()))
+      fail("moveFile failed");
+
+    // 3. Rename a folder with a finished book and a finished book in a subfolder.
+    size_t movedCount = 0;
+    size_t failedCount = 0;
+    if (FolderOps::relocateFolder("/Bibliothek/Psychologie", "/Bibliothek/Psychologie & Denken", movedCount,
+                                  failedCount) != FolderOps::Result::Ok ||
+        movedCount != 2 || failedCount != 0)
+      fail("relocateFolder failed (%u moved, %u failed)", static_cast<unsigned>(movedCount),
+           static_cast<unsigned>(failedCount));
+    if (Storage.exists("/Bibliothek/Psychologie")) fail("Old folder was not removed");
+    const char* readNew = "/Bibliothek/Psychologie & Denken/Schnelles Denken - Daniel Kahneman.epub";
+    const char* nestedNew = "/Bibliothek/Psychologie & Denken/Klassiker/Die Traumdeutung - Sigmund Freud.epub";
+    if (!FINISHED_BOOKS.isFinishedBook(readNew) || !FINISHED_BOOKS.isFinishedBook(nestedNew))
+      fail("Finished marks did not follow the renamed folder");
+    if (FINISHED_BOOKS.isFinishedBook(readBook)) fail("Finished mark stayed at the old path");
+    if (!BookActions::isBookCompleted(readNew)) fail("Reading stats did not follow the renamed folder");
+    if (GlobalReadingStats::load().completedBooks != completedBefore) fail("Moving changed 'books read'");
+    expectFolderCounts("/Bibliothek/Psychologie & Denken", 2, 2);
+
+    // 4. Move a subfolder with one book into a sibling: the parent total stays.
+    FolderReadCounts::Counts parentBefore;
+    if (!FolderReadCounts::compute("/Bibliothek", parentBefore)) fail("Parent counts unavailable");
+    expectFolderCounts("/Bibliothek/Finanzen", 0, 1);
+    if (FolderOps::relocateFolder("/Bibliothek/Psychologie & Denken/Klassiker", "/Bibliothek/Finanzen/Klassiker",
+                                  movedCount, failedCount) != FolderOps::Result::Ok ||
+        movedCount != 1)
+      fail("Moving a subfolder into a sibling failed");
+    expectFolderCounts("/Bibliothek", parentBefore.finished, parentBefore.total);
+    expectFolderCounts("/Bibliothek/Finanzen", 1, 2);
+    expectFolderCounts("/Bibliothek/Psychologie & Denken", 1, 1);
+    LOG_INF("SMOKE", "Folder ops: parent count after subfolder move %u/%u", parentBefore.finished, parentBefore.total);
+
+    // 5. A folder cannot move into itself.
+    if (FolderOps::relocateFolder("/Bibliothek/Psychologie & Denken",
+                                  "/Bibliothek/Psychologie & Denken/Sub/Psychologie & Denken", movedCount,
+                                  failedCount) != FolderOps::Result::InvalidTarget)
+      fail("relocateFolder allowed moving a folder into itself");
+    LOG_INF("SMOKE", "Folder ops: names, new folder, move, folder rename with stats passed");
+  }
+
+  static void verifyStreakCheck() {
+    // Wake hold setting sits in the power button menu.
+    const auto hasKey = [](const std::vector<SettingInfo>& list, const char* key) {
+      return std::any_of(list.begin(), list.end(), [key](const SettingInfo& s) { return settingKeyIs(s, key); });
+    };
+    if (!hasKey(buildControlsPowerSettingsList(getSettingsList()), "wakeHoldTenths"))
+      fail("Wake hold time is missing from the power button menu");
+    if (CrossPointSettings::wakeHoldMsFor(0) != 0 || CrossPointSettings::wakeHoldMsFor(3) != 300 ||
+        CrossPointSettings::wakeHoldMsFor(5) != 500 || CrossPointSettings::wakeHoldMsFor(9) != 100)
+      fail("Wake hold time mapping is wrong");
+
+    // Last read stamp: formatting and live capture from the simulated RTC.
+    const uint32_t savedStamp = APP_STATE.lastReadStamp;
+    char text[48];
+    APP_STATE.lastReadStamp = 0;
+    if (LastRead::format(text, sizeof(text))) fail("Last read shown without a stamp");
+    APP_STATE.lastReadStamp = LastRead::pack(2026, 10, 28, 11, 10);
+    if (!LastRead::format(text, sizeof(text)) || std::string(text) != "Last read on 28.10. 11:10")
+      fail("Last read format: '%s'", text);
+    LastRead::markNow();
+    if (!LastRead::format(text, sizeof(text))) fail("Last read not captured from the clock");
+    LOG_INF("SMOKE", "Last read: %s", text);
+    APP_STATE.lastReadStamp = LastRead::pack(2026, 10, 28, 11, 10);
+
+    ReadingStatsDateTime now;
+    if (!getCurrentLocalReadingStatsDateTime(now)) fail("Last read needs the simulated RTC (simulator-X3)");
+    const uint32_t today = readingStatsDayIndex(now.date);
+    GlobalReadingStats readToday;
+    readToday.totalReadingSeconds = 3 * 3600;
+    readToday.timeOfDaySeconds[static_cast<size_t>(ReadingTimeBucket::Evening)] = 3 * 3600;
+    for (uint32_t d = today - 4; d <= today; ++d) {
+      markReadingHistoryDay(readToday.readingHistoryAnchorDay, readToday.readingHistoryBits, d);
+    }
+
+    RecentBook book{"/books/streak.epub", "Der Name der Rose", "Umberto Eco", ""};
+    BookReadingStats bookStats;
+    bookStats.totalReadingSeconds = 2 * 3600 + 15 * 60;
+    {
+      RenderLock lock;
+      MinimalTheme minimal;
+      minimal.drawStatsSleepScreen(renderer, book, &bookStats, &readToday, 42.0f, false);
+      captureReadMarksScreen("l1-minimal-last-read");
+      DashboardTheme dashboard;
+      dashboard.drawSleepScreen(renderer, book, &bookStats, &readToday, 42.0f, "Erster Tag", false);
+      captureReadMarksScreen("l2-dashboard-last-read");
+    }
+    APP_STATE.lastReadStamp = savedStamp;
+    LOG_INF("SMOKE", "Last read: settings and sleep screens rendered");
+  }
+
+  static void verifyEdgeMarginMigration() {
+    JsonDocument original;
+    SETTINGS.toJson(original);
+    JsonDocument legacy;
+    legacy["screenMarginVertical"] = 20;
+    legacy["screenMarginHorizontal"] = 30;
+    SETTINGS.fromJson(legacy.as<JsonVariantConst>());
+    if (SETTINGS.screenMarginTop != 20 || SETTINGS.screenMarginBottom != 20 || SETTINGS.screenMarginLeft != 30 ||
+        SETTINGS.screenMarginRight != 30) {
+      fail("Legacy axis margins did not migrate to all four edges");
+    }
+    SETTINGS.screenMarginBottom = 41;
+    SETTINGS.screenMarginRight = 42;
+    JsonDocument saved;
+    SETTINGS.toJson(saved);
+    SETTINGS.screenMarginBottom = 5;
+    SETTINGS.screenMarginRight = 5;
+    SETTINGS.fromJson(saved.as<JsonVariantConst>());
+    if (SETTINGS.screenMarginTop != 20 || SETTINGS.screenMarginBottom != 41 || SETTINGS.screenMarginLeft != 30 ||
+        SETTINGS.screenMarginRight != 42) {
+      fail("Edge margins did not survive a settings round trip");
+    }
+    if (buildReaderScreenMarginSettingsList(getSettingsList()).size() != 4) fail("Margin settings list is not 4 rows");
+    SETTINGS.fromJson(original.as<JsonVariantConst>());
+    LOG_INF("SMOKE", "Margins: legacy migration and persistence passed");
   }
 
   static void captureStatusBarScreen(const char* name) {
@@ -5464,7 +5748,7 @@ class SimulatorSmokeTest {
       const auto raw = shortcutRawValue(catalog, CrossPointSettings::LIBRARY);
       const auto choice = std::find(setting.enumRawValues.begin(), setting.enumRawValues.end(), raw);
       return choice != setting.enumRawValues.end() &&
-             setting.enumValues[static_cast<size_t>(choice - setting.enumRawValues.begin())] == StrId::STR_LIBRARY;
+             setting.enumValues[static_cast<size_t>(choice - setting.enumRawValues.begin())] == StrId::STR_SEARCH;
     };
     const auto verifyLibraryChoice = [&](const char* key, const ShortcutOptionCatalog catalog) {
       const auto setting = std::find_if(allSettings.begin(), allSettings.end(),
@@ -5579,7 +5863,7 @@ class SimulatorSmokeTest {
       }
     }
     if (!QuickActions::isQuickActionSlotActionAvailable(CrossPointSettings::LIBRARY) ||
-        QuickActions::actionLabel(CrossPointSettings::LIBRARY) != StrId::STR_LIBRARY) {
+        QuickActions::actionLabel(CrossPointSettings::LIBRARY) != StrId::STR_SEARCH) {
       fail("Library is missing from Quick Actions choices");
     }
 
@@ -6028,9 +6312,8 @@ class SimulatorSmokeTest {
             fail("Independent visibility/sizes/slots failed disk persistence");
           if ((mask & 1) && ReaderUtils::getTopStatusBarReservedHeight(renderer))
             fail("Hidden top still reserves reader space");
-          if ((mask & 2) &&
-              (UITheme::getStatusBarHeight(renderer) || UITheme::getProgressBarHeight() ||
-               ReaderUtils::getReaderFooterReservedHeight(renderer, true) != SETTINGS.screenMarginVertical))
+          if ((mask & 2) && (UITheme::getStatusBarHeight(renderer) || UITheme::getProgressBarHeight() ||
+                             ReaderUtils::getReaderFooterReservedHeight(renderer, true) != SETTINGS.screenMarginBottom))
             fail("Hidden bottom still reserves status or auto-turn space");
           renderer.clearScreen();
           ReaderStatusBarContent content;
@@ -9482,6 +9765,103 @@ class SimulatorSmokeTest {
     switch (step) {
       case SmokeStep::Start:
         LOG_INF("SMOKE", "Starting simulator smoke test");
+        if (std::getenv("CROSSINK_SIMULATOR_SMOKE_NEW_SETTINGS")) {
+          activityManager.replaceActivity(std::make_unique<SettingsActivity>(renderer, mappedInputManager));
+          queueStep("New settings: root", SmokeStep::NewSettingsSleep, 4);
+          break;
+        }
+        if (std::getenv("CROSSINK_SIMULATOR_SMOKE_NAMES")) {
+          activityManager.goHome();
+          queueStep("Names: home", SmokeStep::NamesHome, 8);
+          break;
+        }
+        if (std::getenv("CROSSINK_SIMULATOR_SMOKE_FOLDER_OPS")) {
+          verifyFolderOps();
+          activityManager.goToFileBrowser("/Bibliothek");
+          queueStep("Folder ops: library", SmokeStep::FolderOpsBrowser, 4);
+          break;
+        }
+        if (std::getenv("CROSSINK_SIMULATOR_SMOKE_SORT")) {
+          const std::vector<std::string> names = {
+              "Die Sturmfelsakademie 2 (Das Tor der Toten) - Torsten Weitze.epub",
+              "Der Name der Rose - Umberto Eco.epub",
+              "Die Sturmfelsakademie 1 (Der Turm der Bettler) - Torsten Weitze.epub",
+              "Es - Stephen King.epub",
+              "Relic - Douglas Preston & Lincoln Child.epub",
+              "Notizen.txt",
+              "Der Hobbit - J. R. R. Tolkien.epub",
+              "Serien/",
+          };
+          std::vector<std::string> sorted = names;
+          AuthorSort::sortFileList(sorted);
+          const std::vector<std::string> expected = {
+              "Serien/",
+              "Der Name der Rose - Umberto Eco.epub",
+              "Es - Stephen King.epub",
+              "Relic - Douglas Preston & Lincoln Child.epub",
+              "Der Hobbit - J. R. R. Tolkien.epub",
+              "Die Sturmfelsakademie 1 (Der Turm der Bettler) - Torsten Weitze.epub",
+              "Die Sturmfelsakademie 2 (Das Tor der Toten) - Torsten Weitze.epub",
+              "Notizen.txt",
+          };
+          if (sorted != expected) {
+            for (const auto& n : sorted) LOG_ERR("SMOKE", "sorted: %s", n.c_str());
+            fail("Author sort order mismatch");
+          }
+          if (!Storage.exists("/Sortiert") && !Storage.mkdir("/Sortiert")) fail("Cannot create sort fixture dir");
+          for (const auto& n : names) {
+            const std::string path = "/Sortiert/" + n;
+            if (n.back() == '/') {
+              const std::string dir = path.substr(0, path.size() - 1);
+              if (!Storage.exists(dir.c_str()) && !Storage.mkdir(dir.c_str())) fail("Cannot create %s", dir.c_str());
+            } else if (!Storage.writeFile(path.c_str(), "x")) {
+              fail("Cannot create %s", path.c_str());
+            }
+          }
+          SETTINGS.fileBrowserSort = CrossPointSettings::FILE_BROWSER_SORT_AUTHOR;
+          SETTINGS.hideFileExtension = 1;
+          activityManager.goToFileBrowser("/Sortiert");
+          queueStep("Sort: author order", SmokeStep::SortShown, 4);
+          break;
+        }
+        if (std::getenv("CROSSINK_SIMULATOR_SMOKE_STREAK")) {
+          verifyStreakCheck();
+          LOG_INF("SMOKE", "Simulator smoke test passed: streak check");
+          std::_Exit(0);
+        }
+        if (std::getenv("CROSSINK_SIMULATOR_SMOKE_STORAGE")) {
+          for (const char* dir : {"/Bibliothek", "/Bibliothek/Krimi", "/.versteckt"}) {
+            if (!Storage.exists(dir) && !Storage.mkdir(dir)) fail("Cannot create %s", dir);
+          }
+          const std::string chunk(250000, 'x');
+          for (const char* book : {"/Bibliothek/Eins.epub", "/Bibliothek/Krimi/Zwei.epub", "/Bibliothek/Krimi/Drei.txt",
+                                   "/.versteckt/Kein Buch.epub"}) {
+            if (!Storage.writeFile(book, chunk.c_str())) fail("Cannot create %s", book);
+          }
+          if (!Storage.writeFile("/Bibliothek/cover.bmp", chunk.c_str())) fail("Cannot create image fixture");
+          activityManager.replaceActivity(std::make_unique<StorageActivity>(renderer, mappedInputManager));
+          storageWaitFrames = 0;
+          queueStep("Storage: scanning", SmokeStep::StorageScan, 2);
+          break;
+        }
+        if (std::getenv("CROSSINK_SIMULATOR_SMOKE_MARGINS")) {
+          verifyEdgeMarginMigration();
+          const char* bookPath = std::getenv("CROSSINK_SIMULATOR_SMOKE_BOOK");
+          if (!bookPath || !Storage.exists(bookPath)) fail("Margins scenario needs CROSSINK_SIMULATOR_SMOKE_BOOK");
+          SETTINGS.screenMarginTop = 60;
+          SETTINGS.screenMarginBottom = 10;
+          SETTINGS.screenMarginLeft = 70;
+          SETTINGS.screenMarginRight = 15;
+          activityManager.goToReader(bookPath, true);
+          queueStep("Margins: asymmetric reader", SmokeStep::MarginsReader, 12);
+          break;
+        }
+        if (std::getenv("CROSSINK_SIMULATOR_SMOKE_READ_MARKS")) {
+          startReadMarksScenario();
+          activityManager.goToFileBrowser(READ_MARKS_ROOT);
+          queueStep("Read marks: library root", SmokeStep::ReadMarksRoot, 4);
+          break;
+        }
         if (std::getenv("CROSSINK_SIMULATOR_SMOKE_DICTIONARY_HINTS")) {
           RenderLock lock;
           const auto capture = [&](const std::string& name) { captureStatusBarScreen(name.c_str()); };
@@ -11384,6 +11764,240 @@ class SimulatorSmokeTest {
         break;
       }
 
+      case SmokeStep::ReadMarksRoot:
+        captureReadMarksScreen("1-bibliothek");
+        activityManager.goToFileBrowser("/Bibliothek/Fantasy");
+        queueStep("Read marks: Fantasy folder", SmokeStep::ReadMarksFolder, 4);
+        break;
+
+      case SmokeStep::ReadMarksFolder:
+        captureReadMarksScreen("2-fantasy");
+        // Unmarking must update the icon, the folder counts and the stats.
+        toggleFinished("/Bibliothek/Fantasy/Der Hobbit.epub", false);
+        if (GlobalReadingStats::load().completedBooks != readMarksCompletedBefore + 2) {
+          fail("Unmarking a book did not update reading stats");
+        }
+        expectFolderCounts("/Bibliothek/Fantasy", 1, 3);
+        expectFolderCounts(READ_MARKS_ROOT, 2, 7);
+        activityManager.goToFileBrowser(READ_MARKS_ROOT);
+        queueStep("Read marks: after unmark", SmokeStep::ReadMarksUnmarked, 4);
+        break;
+
+      case SmokeStep::ReadMarksUnmarked:
+        captureReadMarksScreen("3-nach-entmarkieren");
+        SETTINGS.fileBrowserFolderReadCount = 0;
+        activityManager.goToFileBrowser(READ_MARKS_ROOT);
+        queueStep("Read marks: counts off", SmokeStep::ReadMarksCountOff, 4);
+        break;
+
+      case SmokeStep::ReadMarksCountOff: {
+        captureReadMarksScreen("4-zaehler-aus");
+        SETTINGS.fileBrowserFolderReadCount = 1;
+        const auto filesCache = buildSystemFilesCacheSettingsList(getSettingsList());
+        const auto it = std::find_if(filesCache.begin(), filesCache.end(),
+                                     [](const auto& item) { return item.nameId == StrId::STR_FOLDER_READ_COUNT; });
+        if (it == filesCache.end()) fail("Folder read count toggle missing from Files & Cache");
+        activityManager.replaceActivity(std::make_unique<SettingsActivity>(renderer, mappedInputManager));
+        queueStep("Read marks: settings root", SmokeStep::ReadMarksSettingsOpen, 4);
+        break;
+      }
+
+      case SmokeStep::ReadMarksSettingsOpen: {
+        {
+          RenderLock lock;
+          auto* settings = static_cast<SettingsActivity*>(activityManager.simulatorCurrentActivity());
+          settings->simulatorOpenSubmenu(3, SettingAction::SystemFilesCache, StrId::STR_FOLDER_READ_COUNT);
+        }
+        queueStep("Read marks: Files & Cache", SmokeStep::ReadMarksSettings, 4);
+        break;
+      }
+
+      case SmokeStep::ReadMarksSettings:
+        captureReadMarksScreen("5-einstellungen");
+        LOG_INF("SMOKE", "Simulator smoke test passed: read marks");
+        std::_Exit(0);
+
+      case SmokeStep::NewSettingsSleep: {
+        {
+          RenderLock lock;
+          auto* settings = static_cast<SettingsActivity*>(activityManager.simulatorCurrentActivity());
+          settings->simulatorOpenSubmenu(0, SettingAction::DisplaySleepScreen, StrId::STR_SLEEP_COVER_FILTER);
+        }
+        queueStep("New settings: sleep", SmokeStep::NewSettingsSleepShown, 4);
+        break;
+      }
+      case SmokeStep::NewSettingsSleepShown:
+        captureReadMarksScreen("s1-sleep-screen");
+        activityManager.replaceActivity(std::make_unique<SettingsActivity>(renderer, mappedInputManager));
+        queueStep("New settings: root again", SmokeStep::NewSettingsPower, 4);
+        break;
+      case SmokeStep::NewSettingsPower: {
+        {
+          RenderLock lock;
+          auto* settings = static_cast<SettingsActivity*>(activityManager.simulatorCurrentActivity());
+          settings->simulatorOpenSubmenu(2, SettingAction::ControlsPowerButton, StrId::STR_WAKE_HOLD_TIME);
+        }
+        queueStep("New settings: power", SmokeStep::NewSettingsPowerShown, 4);
+        break;
+      }
+      case SmokeStep::NewSettingsPowerShown:
+        captureReadMarksScreen("s2-power-button");
+        LOG_INF("SMOKE", "Simulator smoke test passed: new settings");
+        std::_Exit(0);
+
+      case SmokeStep::NamesHome:
+        captureReadMarksScreen("n1-home");
+        activityManager.goToLibrary();
+        queueStep("Names: search", SmokeStep::NamesSearch, 12);
+        break;
+
+      case SmokeStep::NamesSearch:
+        captureReadMarksScreen("n2-search");
+        inputScript.clear();
+        scriptIndex = 0;
+        inputCompletionStep = SmokeStep::NamesSearchMenu;
+        addTap(MappedInputManager::Button::Right);
+        inputScript.push_back(render("Names: search menu", 4));
+        step = SmokeStep::ReaderInput;
+        break;
+
+      case SmokeStep::NamesSearchMenu:
+        captureReadMarksScreen("n3-search-menu");
+        LOG_INF("SMOKE", "Simulator smoke test passed: names");
+        std::_Exit(0);
+
+      case SmokeStep::FolderOpsBrowser: {
+        captureReadMarksScreen("f1-bibliothek-neuer-ordner");
+        auto picker = std::make_unique<FileBrowserActivity>(renderer, mappedInputManager, "/Bibliothek",
+                                                            FileBrowserActivity::Mode::PickDirectory);
+        picker->setPickTitle(StrId::STR_MOVE_HERE_TITLE, StrId::STR_MOVE_HERE);
+        activityManager.replaceActivity(std::move(picker));
+        queueStep("Folder ops: move target picker", SmokeStep::FolderOpsPicker, 4);
+        break;
+      }
+
+      case SmokeStep::FolderOpsPicker:
+        captureReadMarksScreen("f2-verschieben-nach");
+        LOG_INF("SMOKE", "Simulator smoke test passed: folder ops");
+        std::_Exit(0);
+
+      case SmokeStep::SortShown:
+        captureReadMarksScreen("o1-sortiert-nach-autor");
+        LOG_INF("SMOKE", "Simulator smoke test passed: author sort");
+        std::_Exit(0);
+
+      case SmokeStep::StorageScan: {
+        bool done = false;
+        uint32_t books = 0;
+        uint64_t bytes = 0;
+        {
+          RenderLock lock;
+          const auto* storage = static_cast<StorageActivity*>(activityManager.simulatorCurrentActivity());
+          done = storage->simulatorScanDone();
+          books = storage->simulatorBookCount();
+          bytes = storage->simulatorBookBytes();
+        }
+        if (!done) {
+          if (++storageWaitFrames > 400) fail("Storage scan did not finish");
+          break;
+        }
+        // Hidden folders and images are System, not Books.
+        if (books != 3 || bytes != 750000ULL) {
+          fail("Storage counted %u books / %llu bytes, expected 3 / 750000", books,
+               static_cast<unsigned long long>(bytes));
+        }
+        LOG_INF("SMOKE", "Storage: %u books, %llu bytes", books, static_cast<unsigned long long>(bytes));
+        queueStep("Storage: result", SmokeStep::StorageSystemMenu, 3);
+        break;
+      }
+
+      case SmokeStep::StorageSystemMenu:
+        captureReadMarksScreen("s1-speicher");
+        activityManager.replaceActivity(std::make_unique<SettingsActivity>(renderer, mappedInputManager));
+        queueStep("Storage: settings root", SmokeStep::StorageSystemMenuShown, 4);
+        break;
+
+      case SmokeStep::StorageSystemMenuShown: {
+        {
+          RenderLock lock;
+          auto* settings = static_cast<SettingsActivity*>(activityManager.simulatorCurrentActivity());
+          settings->simulatorOpenCategory(3, StrId::STR_STORAGE);
+        }
+        activityManager.requestUpdateAndWait();
+        captureReadMarksScreen("s2-system-menue");
+        LOG_INF("SMOKE", "Simulator smoke test passed: storage");
+        std::_Exit(0);
+      }
+
+      case SmokeStep::MarginsReader: {
+        inputScript.clear();
+        scriptIndex = 0;
+        inputCompletionStep = SmokeStep::MarginsSettings;
+        const auto menuDown = mappedInputManager.menuButton(MappedInputManager::Button::Down);
+        const auto menuLeft = mappedInputManager.menuButton(MappedInputManager::Button::Left);
+        inputScript.push_back(capture("m1-reader-asymmetrisch"));
+        addTap(MappedInputManager::Button::Confirm);
+        inputScript.push_back(render("Margins: reader menu", 4));
+        addTap(menuLeft);
+        inputScript.push_back(render("Margins: layout tab", 3));
+        inputScript.push_back(assertReaderMenu(ReaderDrawerTab::Layout, ReaderDrawerPane::Root, 0));
+        addTap(menuDown);
+        addTap(MappedInputManager::Button::Confirm);
+        inputScript.push_back(render("Margins: top/bottom pane", 4));
+        inputScript.push_back(assertReaderMenu(ReaderDrawerTab::Layout, ReaderDrawerPane::Margins, 0));
+        inputScript.push_back(capture("m2-menue-oben-unten"));
+        addTap(MappedInputManager::Button::Back);
+        inputScript.push_back(render("Margins: back to layout tab", 3));
+        // Leaving a pane drops row focus; the first Down refocuses row 0.
+        addTap(menuDown);
+        addTap(menuDown);
+        inputScript.push_back(render("Margins: side row focused", 3));
+        inputScript.push_back(assertReaderMenu(ReaderDrawerTab::Layout, ReaderDrawerPane::Root, 1));
+        addTap(MappedInputManager::Button::Confirm);
+        inputScript.push_back(render("Margins: left/right pane", 4));
+        inputScript.push_back(assertReaderMenu(ReaderDrawerTab::Layout, ReaderDrawerPane::MarginsSides, 0));
+        // Edit the second (right) slider only.
+        addTap(menuDown);
+        addTap(MappedInputManager::Button::Confirm);
+        for (int i = 0; i < 5; ++i) addTap(MappedInputManager::Button::Down);
+        addTap(MappedInputManager::Button::Back);
+        inputScript.push_back(render("Margins: right margin adjusted", 4));
+        inputScript.push_back(capture("m3-menue-links-rechts"));
+        addTap(MappedInputManager::Button::Back);
+        addTap(MappedInputManager::Button::Back);
+        inputScript.push_back(render("Margins: reader after drawer", 12));
+        inputScript.push_back(assertActivity("EpubReader"));
+        inputScript.push_back(capture("m4-reader-nach-aenderung"));
+        step = SmokeStep::ReaderInput;
+        break;
+      }
+
+      case SmokeStep::MarginsSettings:
+        if (SETTINGS.screenMarginTop != 60 || SETTINGS.screenMarginBottom != 10 || SETTINGS.screenMarginLeft != 70 ||
+            SETTINGS.screenMarginRight == 15) {
+          fail("Drawer edited the wrong margin: top=%u bottom=%u left=%u right=%u", SETTINGS.screenMarginTop,
+               SETTINGS.screenMarginBottom, SETTINGS.screenMarginLeft, SETTINGS.screenMarginRight);
+        }
+        LOG_INF("SMOKE", "Margins: drawer edited right margin only (right=%u)", SETTINGS.screenMarginRight);
+        activityManager.replaceActivity(std::make_unique<SettingsActivity>(renderer, mappedInputManager));
+        queueStep("Margins: settings root", SmokeStep::MarginsSettingsOpen, 4);
+        break;
+
+      case SmokeStep::MarginsSettingsOpen: {
+        {
+          RenderLock lock;
+          auto* settings = static_cast<SettingsActivity*>(activityManager.simulatorCurrentActivity());
+          settings->simulatorOpenSubmenu(1, SettingAction::ScreenMargin, StrId::STR_MARGIN_TOP);
+        }
+        queueStep("Margins: settings submenu", SmokeStep::MarginsSettingsShown, 4);
+        break;
+      }
+
+      case SmokeStep::MarginsSettingsShown:
+        captureReadMarksScreen("m5-einstellungen");
+        LOG_INF("SMOKE", "Simulator smoke test passed: edge margins");
+        std::_Exit(0);
+
       case SmokeStep::Done:
         if (std::getenv("CROSSINK_SIMULATOR_SMOKE_APP_NOTES")) {
           RenderLock lock;
@@ -11479,6 +12093,10 @@ class SimulatorSmokeTest {
 
   static ScriptAction render(const char* label, int framesToSettle = 3) {
     return {ScriptActionType::Render, MappedInputManager::Button::Back, label, framesToSettle, 0, 0};
+  }
+
+  static ScriptAction capture(const char* name) {
+    return {ScriptActionType::Capture, MappedInputManager::Button::Back, name, 0, 0, 0};
   }
 
   static ScriptAction assertActivity(const char* name) {
@@ -12596,6 +13214,9 @@ class SimulatorSmokeTest {
           fail("About button moved to row %d, expected %d", about ? about->simulatorTopIndex() : -1, action.x);
         break;
       }
+      case ScriptActionType::Capture:
+        captureReadMarksScreen(action.label);
+        break;
       case ScriptActionType::AssertActivity:
         if (!activityManager.isCurrentActivityNamed(action.label)) fail("Expected current activity: %s", action.label);
         if (std::getenv("CROSSINK_SIMULATOR_SMOKE_READER_TOP_DRAWER")) {

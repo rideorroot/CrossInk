@@ -606,9 +606,9 @@ void DictionaryDefinitionActivity::wrapText() {
     rightPadding = renderer.getScreenWidth() - (modalX_ + modalWidth_ - innerPadding);
     bodyStartY = modalY_ + innerPadding + dictionaryTitleHeight() + metrics.optionPopupTitleGap;
   } else {
-    const int sidePadding = metrics.contentSidePadding + SETTINGS.screenMarginHorizontal;
-    leftPadding = safe.x + sidePadding;
-    rightPadding = renderer.getScreenWidth() - safe.x - safe.width + sidePadding;
+    leftPadding = safe.x + metrics.contentSidePadding + SETTINGS.screenMarginLeft;
+    rightPadding =
+        renderer.getScreenWidth() - safe.x - safe.width + metrics.contentSidePadding + SETTINGS.screenMarginRight;
     const Rect header = dictionaryHeaderRect(renderer, contentX, hintGutterWidth, hintGutterHeight);
     bodyStartY = header.y + header.height + metrics.verticalSpacing;
   }

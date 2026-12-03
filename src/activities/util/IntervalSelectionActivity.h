@@ -33,8 +33,10 @@ class IntervalSelectionActivity final : public Activity {
     LineSpacing,
     WordSpacing,
     CharacterSpacing,
-    VerticalMargin,
-    HorizontalMargin
+    MarginTop,
+    MarginBottom,
+    MarginLeft,
+    MarginRight
   };
 
   explicit IntervalSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const char* activityName,

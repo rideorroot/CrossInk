@@ -1109,6 +1109,22 @@ bool shouldClearX4WakeGhosting() {
 // been released during boot. The write is skipped when the value is unchanged.
 constexpr char WAKE_NVS_NAMESPACE[] = "crosspoint";
 constexpr char WAKE_SHORT_PRESS_KEY[] = "wakeShortPr";
+constexpr char WAKE_HOLD_KEY[] = "wakeHoldT";
+
+// CrossInk: the configurable wake hold, mirrored like the short-press flag.
+uint16_t readWakeHoldMsFromNvs() {
+#ifdef SIMULATOR
+  return CrossPointSettings::wakeHoldMsFor(1);
+#else
+  uint8_t tenths = 1;
+  nvs_handle_t handle;
+  if (nvs_open(WAKE_NVS_NAMESPACE, NVS_READONLY, &handle) == ESP_OK) {
+    nvs_get_u8(handle, WAKE_HOLD_KEY, &tenths);
+    nvs_close(handle);
+  }
+  return CrossPointSettings::wakeHoldMsFor(tenths);
+#endif
+}
 
 bool readWakeShortPressFromNvs() {
 #ifdef SIMULATOR
@@ -1130,10 +1146,17 @@ void mirrorWakeShortPressToNvs() {
   if (nvs_open(WAKE_NVS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) return;
   uint8_t current = 0;
   const bool hasCurrent = nvs_get_u8(handle, WAKE_SHORT_PRESS_KEY, &current) == ESP_OK;
+  bool dirty = false;
   if (!hasCurrent || current != expected) {
     nvs_set_u8(handle, WAKE_SHORT_PRESS_KEY, expected);
-    nvs_commit(handle);
+    dirty = true;
   }
+  uint8_t hold = 0;
+  if (nvs_get_u8(handle, WAKE_HOLD_KEY, &hold) != ESP_OK || hold != SETTINGS.wakeHoldTenths) {
+    nvs_set_u8(handle, WAKE_HOLD_KEY, SETTINGS.wakeHoldTenths);
+    dirty = true;
+  }
+  if (dirty) nvs_commit(handle);
   nvs_close(handle);
 #endif
 }
@@ -1460,6 +1483,17 @@ void setup() {
   // Latch the boot position without changing the saved firmware state.
   piccoSlideSwitch.update(gpio.isToggleSwitchOn());
 #endif
+#if !defined(SIMULATOR) && FREEINK_DEVICE_X3
+  // CrossInk: on the X3 the SD enable (GPIO13) also keeps the board powered
+  // (sleep drives it LOW and the board switches off). Assert it before the wake
+  // check, as the factory firmware does. A rejected wake still sleeps again via
+  // startDeepSleep(), which drives the pin LOW.
+  if (gpio.deviceIsX3() && BoardConfig::ACTIVE.sd.powerEnable >= 0) {
+    gpio_hold_dis(static_cast<gpio_num_t>(BoardConfig::ACTIVE.sd.powerEnable));
+    pinMode(BoardConfig::ACTIVE.sd.powerEnable, OUTPUT);
+    digitalWrite(BoardConfig::ACTIVE.sd.powerEnable, BoardConfig::ACTIVE.sd.powerActiveHigh ? HIGH : LOW);
+  }
+#endif
   // Sticky shares Confirm and Power on one GPIO. Emit Power first so the
   // configured shortcut wins; MappedInputManager mirrors it back to Confirm
   // only on screens that explicitly allow the fallback.
@@ -1471,10 +1505,11 @@ void setup() {
 
   const auto wakeupReason = usbSleepWake ? HalGPIO::WakeupReason::PowerButton : gpio.getWakeupReason();
 #ifndef SIMULATOR
-  const bool shortPressWakes = readWakeShortPressFromNvs();
+  const uint16_t wakeHoldMs = readWakeHoldMsFromNvs();
+  const bool shortPressWakes = readWakeShortPressFromNvs() || wakeHoldMs == 0;
   if (wakeupReason == HalGPIO::WakeupReason::PowerButton && !usbSleepWake &&
       !(FREEINK_DEVICE_PICCO && gpio.isUsbConnected()) &&
-      !gpio.verifyPowerButtonWakeup(shortPressWakes, CrossPointSettings::POWER_BUTTON_LONG_PRESS_MS)) {
+      !gpio.verifyPowerButtonWakeup(shortPressWakes, wakeHoldMs)) {
     LOG_DBG("MAIN", "Power-button wake not held through verification, sleeping");
     powerManager.startDeepSleep(gpio);
   }

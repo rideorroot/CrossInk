@@ -248,6 +248,12 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     FILE_BROWSER_DISPLAY_2_LINES = 1,
     FILE_BROWSER_DISPLAY_COUNT
   };
+  enum FILE_BROWSER_SORT {
+    FILE_BROWSER_SORT_NAME = 0,
+    // "<Title> - <Author>" names ordered by the author's last name.
+    FILE_BROWSER_SORT_AUTHOR = 1,
+    FILE_BROWSER_SORT_COUNT
+  };
 
   // Short power button press actions
   enum SHORT_PWRBTN {
@@ -616,9 +622,13 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t refreshFrequency = REFRESH_15;
   uint8_t hyphenationEnabled = 0;
 
-  // Reader screen margins. Legacy single-axis settings initialize both values.
-  uint8_t screenMarginVertical = 5;
-  uint8_t screenMarginHorizontal = 5;
+  // Reader screen margins, one per edge of the reading orientation. Top and
+  // left keep the historical "screenMarginVertical"/"screenMarginHorizontal"
+  // JSON keys; bottom and right start as copies of them.
+  uint8_t screenMarginTop = 5;
+  uint8_t screenMarginBottom = 5;
+  uint8_t screenMarginLeft = 5;
+  uint8_t screenMarginRight = 5;
   // Show EPUB publisher pagebreak labels in the reader margin when present.
   uint8_t publisherPageNumbers = 0;
   // OPDS browser settings
@@ -684,8 +694,16 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t libraryHideFinishedBooks = 0;
   // Hide file extensions in the file browser right-side value column (0 = show, 1 = hide)
   uint8_t hideFileExtension = 0;
+  // Show "finished/total" book counts next to folders in the file browser (0 = off, 1 = on)
+  uint8_t fileBrowserFolderReadCount = 1;
+  // CrossInk: how long Power must be held to wake, in tenths of a second (0-5).
+  // Only used while the short press does not wake. The X3 power circuit itself
+  // already needs a short hold before the board switches on.
+  uint8_t wakeHoldTenths = 1;
   // File browser display row style (0 = one-line theme list, 1 = two-line compact display)
   uint8_t fileBrowserDisplay = FILE_BROWSER_DISPLAY_1_LINE;
+  // File browser ordering (FILE_BROWSER_SORT).
+  uint8_t fileBrowserSort = FILE_BROWSER_SORT_NAME;
   // Remove a book from the Recent Books list when its End-of-Book screen is reached (0 = off, 1 = on)
   uint8_t removeReadBooksFromRecents = 0;
   // Move epub to /Read/ folder on SD card when marked as finished (0 = disabled, 1 = enabled)
@@ -782,6 +800,12 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint16_t getPowerButtonWakeDuration() const {
     return shortPowerPressWakes() ? POWER_BUTTON_WAKE_SHORT_MS : POWER_BUTTON_WAKE_LONG_MS;
   }
+
+  static constexpr uint8_t MAX_WAKE_HOLD_TENTHS = 5;
+  static constexpr uint16_t wakeHoldMsFor(const uint8_t tenths) {
+    return static_cast<uint16_t>((tenths > MAX_WAKE_HOLD_TENTHS ? 1 : tenths) * 100);
+  }
+  uint16_t getWakeHoldMs() const { return wakeHoldMsFor(wakeHoldTenths); }
 
   bool shortPowerPressWakes() const { return shortPwrBtn == SLEEP || shortPwrBtn == WAKE_ONLY; }
 

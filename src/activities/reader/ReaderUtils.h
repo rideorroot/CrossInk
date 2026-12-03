@@ -103,16 +103,16 @@ inline bool bottomStatusBarHasTextLane() {
 }
 
 inline int getReaderFooterReservedHeight(const GfxRenderer& renderer, const bool automaticPageTurnActive) {
-  if (SETTINGS.readerStatusBar(ReaderStatusBarPosition::Bottom).hidden) return SETTINGS.screenMarginVertical;
+  if (SETTINGS.readerStatusBar(ReaderStatusBarPosition::Bottom).hidden) return SETTINGS.screenMarginBottom;
   const int statusBarHeight = UITheme::getInstance().getStatusBarHeight(renderer);
   if (automaticPageTurnActive && !bottomStatusBarHasTextLane()) {
     const int autoTurnBarHeight =
         readerStatusBarTotalHeight(ReaderStatusBarPosition::Bottom, true, UITheme::getProgressBarHeight(),
                                    UITheme::getReaderStatusBarTextHeight(renderer));
-    return std::max(static_cast<int>(SETTINGS.screenMarginVertical),
+    return std::max(static_cast<int>(SETTINGS.screenMarginBottom),
                     std::max(statusBarHeight, autoTurnBarHeight) + STATUS_BAR_TEXT_PADDING);
   }
-  return std::max(static_cast<int>(SETTINGS.screenMarginVertical),
+  return std::max(static_cast<int>(SETTINGS.screenMarginBottom),
                   static_cast<int>(statusBarHeight + STATUS_BAR_TEXT_PADDING));
 }
 

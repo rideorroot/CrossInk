@@ -1859,10 +1859,17 @@ uint32_t pathRevision;
 void advancePathRevision() { std::atomic_ref(pathRevision).fetch_add(1, std::memory_order_relaxed); }
 }  // namespace
 
+// CrossInk: counts every file-tree mutation the app reports. Unlike indexDirty it
+// is never reset, so other caches (e.g. folder read counts) can detect changes.
+static std::atomic<uint32_t> fileTreeGenerationCounter{0};
+
 void invalidateLibraryIndex() {
   advancePathRevision();
   indexDirty.store(true, std::memory_order_relaxed);
+  fileTreeGenerationCounter.fetch_add(1, std::memory_order_relaxed);
 }
+
+uint32_t fileTreeGeneration() { return fileTreeGenerationCounter.load(std::memory_order_relaxed); }
 
 bool libraryIndexNeedsRefresh() { return indexDirty.load(std::memory_order_relaxed); }
 

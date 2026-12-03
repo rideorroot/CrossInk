@@ -57,8 +57,8 @@ void normalizeBookValues(BookContext& b, const uint16_t* g) {
     v[Reader_orientation] = g[orientation];
     b.fallbackMask |= 1U << Reader_orientation;
   }
-  v[Reader_screenMarginVertical] = std::clamp<uint8_t>(v[Reader_screenMarginVertical], 5, 150);
-  v[Reader_screenMarginHorizontal] = std::clamp<uint8_t>(v[Reader_screenMarginHorizontal], 5, 150);
+  v[Reader_screenMarginTop] = std::clamp<uint8_t>(v[Reader_screenMarginTop], 5, 150);
+  v[Reader_screenMarginLeft] = std::clamp<uint8_t>(v[Reader_screenMarginLeft], 5, 150);
   if (v[Reader_paragraphAlignment] >= 5) {
     v[Reader_paragraphAlignment] = g[paragraphAlignment];
     b.fallbackMask |= 1U << Reader_paragraphAlignment;

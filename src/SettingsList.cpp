@@ -94,14 +94,24 @@ void forEachBaseSetting(SettingVisitor visitor, void* context) {
           .withEnumRawValues({CrossPointSettings::PORTRAIT, CrossPointSettings::LANDSCAPE_CW,
                               CrossPointSettings::LANDSCAPE_CCW, CrossPointSettings::INVERTED}));
   add(SettingInfo::Submenu(StrId::STR_SCREEN_MARGIN, SettingAction::ScreenMargin));
-  add(SettingInfo::Value(StrId::STR_TOP_BOTTOM, &CrossPointSettings::screenMarginVertical,
+  // CrossInk custom: four edges. Top/left keep their original keys so existing
+  // settings files and CrossInk/CrossPoint imports still map onto them.
+  add(SettingInfo::Value(StrId::STR_MARGIN_TOP, &CrossPointSettings::screenMarginTop,
                          {CrossPointSettings::MIN_SCREEN_MARGIN, CrossPointSettings::MAX_SCREEN_MARGIN,
                           CrossPointSettings::SCREEN_MARGIN_SMALL_STEP},
                          "screenMarginVertical", StrId::STR_CAT_READER));
-  add(SettingInfo::Value(StrId::STR_LEFT_RIGHT, &CrossPointSettings::screenMarginHorizontal,
+  add(SettingInfo::Value(StrId::STR_MARGIN_BOTTOM, &CrossPointSettings::screenMarginBottom,
+                         {CrossPointSettings::MIN_SCREEN_MARGIN, CrossPointSettings::MAX_SCREEN_MARGIN,
+                          CrossPointSettings::SCREEN_MARGIN_SMALL_STEP},
+                         "screenMarginBottom", StrId::STR_CAT_READER));
+  add(SettingInfo::Value(StrId::STR_MARGIN_LEFT, &CrossPointSettings::screenMarginLeft,
                          {CrossPointSettings::MIN_SCREEN_MARGIN, CrossPointSettings::MAX_SCREEN_MARGIN,
                           CrossPointSettings::SCREEN_MARGIN_SMALL_STEP},
                          "screenMarginHorizontal", StrId::STR_CAT_READER));
+  add(SettingInfo::Value(StrId::STR_MARGIN_RIGHT, &CrossPointSettings::screenMarginRight,
+                         {CrossPointSettings::MIN_SCREEN_MARGIN, CrossPointSettings::MAX_SCREEN_MARGIN,
+                          CrossPointSettings::SCREEN_MARGIN_SMALL_STEP},
+                         "screenMarginRight", StrId::STR_CAT_READER));
   add(SettingInfo::Toggle(StrId::STR_PUBLISHER_PAGE_NUMBERS, &CrossPointSettings::publisherPageNumbers,
                           "publisherPageNumbers", StrId::STR_CAT_READER));
   add(SettingInfo::Enum(
@@ -253,6 +263,10 @@ void forEachBaseSetting(SettingVisitor visitor, void* context) {
                           StrId::STR_CAT_CONTROLS));
   add(buildShortcutSetting(StrId::STR_LONG_PRESS_ACTION, &CrossPointSettings::longPwrBtn, "longPwrBtn",
                            ShortcutOptionCatalog::PowerButton));
+  add(SettingInfo::Enum(StrId::STR_WAKE_HOLD_TIME, &CrossPointSettings::wakeHoldTenths,
+                        {StrId::STR_WAKE_HOLD_0, StrId::STR_WAKE_HOLD_1, StrId::STR_WAKE_HOLD_2, StrId::STR_WAKE_HOLD_3,
+                         StrId::STR_WAKE_HOLD_4, StrId::STR_WAKE_HOLD_5},
+                        "wakeHoldTenths", StrId::STR_CAT_CONTROLS));
   add(buildShortcutSetting(StrId::STR_POWER_BUTTON_CHORD, &CrossPointSettings::powerChordAction, "powerChordAction",
                            ShortcutOptionCatalog::ButtonChord));
   add(buildShortcutSetting(StrId::STR_SIDE_BUTTON_CHORD, &CrossPointSettings::sideButtonChordAction,
@@ -317,6 +331,11 @@ void forEachBaseSetting(SettingVisitor visitor, void* context) {
                           StrId::STR_CAT_SYSTEM));
   add(SettingInfo::Toggle(StrId::STR_HIDE_FILE_EXTENSION, &CrossPointSettings::hideFileExtension, "hideFileExtension",
                           StrId::STR_CAT_SYSTEM));
+  add(SettingInfo::Enum(StrId::STR_FILE_BROWSER_SORT, &CrossPointSettings::fileBrowserSort,
+                        {StrId::STR_FILE_BROWSER_SORT_NAME, StrId::STR_FILE_BROWSER_SORT_AUTHOR}, "fileBrowserSort",
+                        StrId::STR_CAT_SYSTEM));
+  add(SettingInfo::Toggle(StrId::STR_FOLDER_READ_COUNT, &CrossPointSettings::fileBrowserFolderReadCount,
+                          "fileBrowserFolderReadCount", StrId::STR_CAT_SYSTEM));
   add(SettingInfo::Enum(StrId::STR_FILE_BROWSER_DISPLAY, &CrossPointSettings::fileBrowserDisplay,
                         {StrId::STR_FILE_BROWSER_DISPLAY_1_LINE, StrId::STR_FILE_BROWSER_DISPLAY_2_LINES},
                         "fileBrowserDisplay", StrId::STR_CAT_SYSTEM));

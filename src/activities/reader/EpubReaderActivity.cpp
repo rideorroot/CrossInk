@@ -89,6 +89,7 @@
 #include "clippings/ClippingTextMatcher.h"
 #include "clippings/ClippingsManager.h"
 #include "components/UITheme.h"
+#include "util/LastRead.h"
 #if CROSSINK_APP_CAP_TOUCH
 #include "components/TouchHeaderBackButton.h"
 #endif
@@ -132,7 +133,9 @@ constexpr uint8_t PRE_TEXT_DARKNESS_READER_SETTINGS_FILE_VERSION = 13;
 constexpr uint8_t PRE_TWO_TONE_AA_READER_SETTINGS_FILE_VERSION = 14;
 constexpr uint8_t PRE_RULED_LINES_READER_SETTINGS_FILE_VERSION = 15;
 constexpr uint8_t PRE_WORD_HOLD_ACTION_READER_SETTINGS_FILE_VERSION = 16;
-constexpr uint8_t READER_SETTINGS_FILE_VERSION = 17;
+// CrossInk custom: version 18 appends the bottom and right edge margins.
+constexpr uint8_t PRE_EDGE_MARGINS_READER_SETTINGS_FILE_VERSION = 17;
+constexpr uint8_t READER_SETTINGS_FILE_VERSION = 18;
 constexpr uint8_t READER_SETTINGS_FLAG_CUSTOM = 1 << 0;
 constexpr uint8_t READER_SETTINGS_FLAG_AUTO_PAGE_TURN = 1 << 1;
 constexpr uint8_t READER_SETTINGS_FLAG_RENDER_MODE = 1 << 2;
@@ -1052,8 +1055,8 @@ void drawPublisherPageMarkers(const GfxRenderer& renderer, const Page& page, con
 
 uint8_t effectiveReaderLeftMargin() {
   return SETTINGS.publisherPageNumbers
-             ? std::max<uint8_t>(SETTINGS.screenMarginHorizontal, PUBLISHER_PAGE_NUMBER_LEFT_MARGIN_MIN)
-             : SETTINGS.screenMarginHorizontal;
+             ? std::max<uint8_t>(SETTINGS.screenMarginLeft, PUBLISHER_PAGE_NUMBER_LEFT_MARGIN_MIN)
+             : SETTINGS.screenMarginLeft;
 }
 
 struct ReaderViewportLayout {
@@ -1080,21 +1083,21 @@ ReaderViewportLayout computeReaderViewportLayout(GfxRenderer& renderer, const bo
   ReaderViewportLayout layout{};
   renderer.getOrientedViewableTRBL(&layout.marginTop, &layout.marginRight, &layout.marginBottom, &layout.marginLeft);
   layout.marginLeft += effectiveReaderLeftMargin();
-  layout.marginRight += SETTINGS.screenMarginHorizontal;
+  layout.marginRight += SETTINGS.screenMarginRight;
 
   const int topStatusBarReservedHeight = ReaderUtils::getTopStatusBarReservedHeight(renderer);
   if (topStatusBarReservedHeight > 0) {
-    layout.marginTop += std::max(static_cast<int>(SETTINGS.screenMarginVertical),
+    layout.marginTop += std::max(static_cast<int>(SETTINGS.screenMarginTop),
                                  topStatusBarReservedHeight + ReaderUtils::TOP_STATUS_BAR_TEXT_PADDING);
   } else {
-    layout.marginTop += SETTINGS.screenMarginVertical;
+    layout.marginTop += SETTINGS.screenMarginTop;
   }
 
 #if CROSSINK_APP_CAP_TOUCH
   if (showFootnoteHeader) {
     const Rect header = TouchHeaderBackButton::compactHeaderRect(renderer);
     layout.marginTop =
-        std::max(layout.marginTop, header.y + header.height + static_cast<int>(SETTINGS.screenMarginVertical));
+        std::max(layout.marginTop, header.y + header.height + static_cast<int>(SETTINGS.screenMarginTop));
   }
 #else
   if (showFootnoteHeader) {
@@ -1233,8 +1236,10 @@ void captureReaderSettings(EpubReaderActivity::ReaderSettingsSnapshot& out) {
   out.wordSpacing = SETTINGS.wordSpacing;
   out.characterSpacing = SETTINGS.characterSpacing;
   out.orientation = SETTINGS.orientation;
-  out.screenMarginVertical = SETTINGS.screenMarginVertical;
-  out.screenMarginHorizontal = SETTINGS.screenMarginHorizontal;
+  out.screenMarginTop = SETTINGS.screenMarginTop;
+  out.screenMarginBottom = SETTINGS.screenMarginBottom;
+  out.screenMarginLeft = SETTINGS.screenMarginLeft;
+  out.screenMarginRight = SETTINGS.screenMarginRight;
   out.publisherPageNumbers = SETTINGS.publisherPageNumbers;
   out.paragraphAlignment = SETTINGS.paragraphAlignment;
   out.embeddedStyle = SETTINGS.embeddedStyle;
@@ -1274,10 +1279,14 @@ void applyReaderSettings(const EpubReaderActivity::ReaderSettingsSnapshot& in) {
   SETTINGS.wordSpacing = std::min<uint8_t>(in.wordSpacing, CrossPointSettings::MAX_WORD_SPACING);
   SETTINGS.characterSpacing = std::min<uint8_t>(in.characterSpacing, CrossPointSettings::MAX_CHARACTER_SPACING);
   SETTINGS.orientation = in.orientation < CrossPointSettings::ORIENTATION_COUNT ? in.orientation : SETTINGS.orientation;
-  SETTINGS.screenMarginVertical = std::clamp<uint8_t>(in.screenMarginVertical, CrossPointSettings::MIN_SCREEN_MARGIN,
-                                                      CrossPointSettings::MAX_SCREEN_MARGIN);
-  SETTINGS.screenMarginHorizontal = std::clamp<uint8_t>(
-      in.screenMarginHorizontal, CrossPointSettings::MIN_SCREEN_MARGIN, CrossPointSettings::MAX_SCREEN_MARGIN);
+  SETTINGS.screenMarginTop = std::clamp<uint8_t>(in.screenMarginTop, CrossPointSettings::MIN_SCREEN_MARGIN,
+                                                 CrossPointSettings::MAX_SCREEN_MARGIN);
+  SETTINGS.screenMarginLeft = std::clamp<uint8_t>(in.screenMarginLeft, CrossPointSettings::MIN_SCREEN_MARGIN,
+                                                  CrossPointSettings::MAX_SCREEN_MARGIN);
+  SETTINGS.screenMarginBottom = std::clamp<uint8_t>(in.screenMarginBottom, CrossPointSettings::MIN_SCREEN_MARGIN,
+                                                    CrossPointSettings::MAX_SCREEN_MARGIN);
+  SETTINGS.screenMarginRight = std::clamp<uint8_t>(in.screenMarginRight, CrossPointSettings::MIN_SCREEN_MARGIN,
+                                                   CrossPointSettings::MAX_SCREEN_MARGIN);
   SETTINGS.publisherPageNumbers = in.publisherPageNumbers ? 1 : 0;
   SETTINGS.paragraphAlignment = in.paragraphAlignment < CrossPointSettings::PARAGRAPH_ALIGNMENT_COUNT
                                     ? in.paragraphAlignment
@@ -1309,8 +1318,8 @@ constexpr std::array<uint8_t ReaderSettingsSnapshot::*, 24> READER_SETTING_FIELD
     &ReaderSettingsSnapshot::lineHeightPercent,
     &ReaderSettingsSnapshot::wordSpacing,
     &ReaderSettingsSnapshot::orientation,
-    &ReaderSettingsSnapshot::screenMarginVertical,
-    &ReaderSettingsSnapshot::screenMarginHorizontal,
+    &ReaderSettingsSnapshot::screenMarginTop,
+    &ReaderSettingsSnapshot::screenMarginLeft,
     &ReaderSettingsSnapshot::publisherPageNumbers,
     &ReaderSettingsSnapshot::paragraphAlignment,
     &ReaderSettingsSnapshot::embeddedStyle,
@@ -1336,7 +1345,18 @@ constexpr uint32_t PUBLISHER_FONTS_OVERRIDE = 1U << 21;
 constexpr uint32_t TEXT_DARKNESS_OVERRIDE = 1U << 22;
 constexpr uint32_t TWO_TONE_TEXT_AA_OVERRIDE = 1U << 23;
 constexpr uint32_t RULED_LINES_OVERRIDE = 1U << 24;
-constexpr uint32_t ALL_READER_SETTING_OVERRIDES = (RULED_LINES_OVERRIDE << 1) - 1;
+constexpr uint32_t PRE_EDGE_MARGIN_OVERRIDES = (RULED_LINES_OVERRIDE << 1) - 1;
+// CrossInk custom: per-edge margins. Top/left stay in READER_SETTING_FIELDS
+// (bits 5/6); bottom/right get the next free bits after ruled lines.
+constexpr std::array<uint8_t ReaderSettingsSnapshot::*, 2> EDGE_MARGIN_FIELDS = {
+    &ReaderSettingsSnapshot::screenMarginBottom,
+    &ReaderSettingsSnapshot::screenMarginRight,
+};
+constexpr size_t EDGE_MARGIN_FIRST_BIT = 25;
+constexpr uint32_t ALL_READER_SETTING_OVERRIDES = (1U << (EDGE_MARGIN_FIRST_BIT + EDGE_MARGIN_FIELDS.size())) - 1;
+static_assert((RULED_LINES_OVERRIDE << 1) == (1U << EDGE_MARGIN_FIRST_BIT), "edge margin bits follow ruled lines");
+// Bit of the legacy top/left field each edge margin used to share.
+constexpr std::array<uint32_t, 2> EDGE_MARGIN_LEGACY_BITS = {1U << 5, 1U << 6};
 constexpr uint32_t readerSettingBit(size_t index) { return 1U << (index < 19 ? index : index + 1); }
 constexpr uint32_t READER_FONT_OVERRIDES = (1U << 0) | (1U << 1) | SD_FONT_FAMILY_OVERRIDE;
 constexpr uint32_t IMAGE_GRAYSCALE_OVERRIDE = 1U << 18;
@@ -1353,6 +1373,10 @@ uint32_t changedReaderSettingsMask(const ReaderSettingsSnapshot& current, const 
     if (current.*field != global.*field) mask |= readerSettingBit(i);
   }
   if (std::strcmp(current.sdFontFamilyName, global.sdFontFamilyName) != 0) mask |= SD_FONT_FAMILY_OVERRIDE;
+  for (size_t i = 0; i < EDGE_MARGIN_FIELDS.size(); ++i) {
+    const auto field = EDGE_MARGIN_FIELDS[i];
+    if (current.*field != global.*field) mask |= 1U << (EDGE_MARGIN_FIRST_BIT + i);
+  }
   return mask;
 }
 
@@ -1366,6 +1390,12 @@ void applyReaderSettingsOverrides(ReaderSettingsSnapshot& target, const ReaderSe
   }
   if (mask & SD_FONT_FAMILY_OVERRIDE) {
     std::memcpy(target.sdFontFamilyName, book.sdFontFamilyName, sizeof(target.sdFontFamilyName));
+  }
+  for (size_t i = 0; i < EDGE_MARGIN_FIELDS.size(); ++i) {
+    if (mask & (1U << (EDGE_MARGIN_FIRST_BIT + i))) {
+      const auto field = EDGE_MARGIN_FIELDS[i];
+      target.*field = book.*field;
+    }
   }
 }
 
@@ -1381,11 +1411,11 @@ bool readReaderSettingsSnapshot(FsFile& file, EpubReaderActivity::ReaderSettings
 
   uint8_t legacyScreenMargin = CrossPointSettings::MIN_SCREEN_MARGIN;
   const bool marginsRead = includesSplitScreenMargins
-                               ? readU8(file, out.screenMarginVertical) && readU8(file, out.screenMarginHorizontal)
+                               ? readU8(file, out.screenMarginTop) && readU8(file, out.screenMarginLeft)
                                : readU8(file, legacyScreenMargin);
   if (!includesSplitScreenMargins) {
-    out.screenMarginVertical = legacyScreenMargin;
-    out.screenMarginHorizontal = legacyScreenMargin;
+    out.screenMarginTop = legacyScreenMargin;
+    out.screenMarginLeft = legacyScreenMargin;
   }
   // Versions 2-8 wrote a per-book Dark Mode byte. Consume it to preserve
   // their remaining reader settings, but never let one book change the
@@ -1412,13 +1442,13 @@ bool readReaderSettingsSnapshot(FsFile& file, EpubReaderActivity::ReaderSettings
 bool writeReaderSettingsSnapshot(FsFile& file, const EpubReaderActivity::ReaderSettingsSnapshot& in) {
   return writeU8(file, in.fontFamily) && writeU8(file, in.readerFontPointSize) && writeU8(file, in.lineHeightPercent) &&
          writeU8(file, std::min<uint8_t>(in.wordSpacing, CrossPointSettings::MAX_WORD_SPACING)) &&
-         writeU8(file, in.orientation) && writeU8(file, in.screenMarginVertical) &&
-         writeU8(file, in.screenMarginHorizontal) && writeU8(file, in.publisherPageNumbers) &&
-         writeU8(file, in.paragraphAlignment) && writeU8(file, in.embeddedStyle) &&
-         writeU8(file, in.hyphenationEnabled) && writeU8(file, in.textAntiAliasing) &&
-         writeU8(file, in.imageRendering) && writeU8(file, in.extraParagraphSpacing) &&
-         writeU8(file, in.forceParagraphIndents) && writeU8(file, in.focusReadingEnabled) &&
-         writeU8(file, in.guideReadingEnabled) && writeU8(file, normalizeRenderModeRaw(in.epubRenderMode)) &&
+         writeU8(file, in.orientation) && writeU8(file, in.screenMarginTop) && writeU8(file, in.screenMarginLeft) &&
+         writeU8(file, in.publisherPageNumbers) && writeU8(file, in.paragraphAlignment) &&
+         writeU8(file, in.embeddedStyle) && writeU8(file, in.hyphenationEnabled) &&
+         writeU8(file, in.textAntiAliasing) && writeU8(file, in.imageRendering) &&
+         writeU8(file, in.extraParagraphSpacing) && writeU8(file, in.forceParagraphIndents) &&
+         writeU8(file, in.focusReadingEnabled) && writeU8(file, in.guideReadingEnabled) &&
+         writeU8(file, normalizeRenderModeRaw(in.epubRenderMode)) &&
          writeU8(file, in.indexingMethod < CrossPointSettings::INDEXING_METHOD_COUNT
                            ? in.indexingMethod
                            : CrossPointSettings::INDEXING_FULL_SECTION) &&
@@ -1475,7 +1505,8 @@ BookReaderSettingsData loadBookReaderSettingsFile(const std::string& cachePath,
       version != PRE_TEXT_DARKNESS_READER_SETTINGS_FILE_VERSION &&
       version != PRE_TWO_TONE_AA_READER_SETTINGS_FILE_VERSION &&
       version != PRE_RULED_LINES_READER_SETTINGS_FILE_VERSION &&
-      version != PRE_WORD_HOLD_ACTION_READER_SETTINGS_FILE_VERSION && version != READER_SETTINGS_FILE_VERSION) {
+      version != PRE_WORD_HOLD_ACTION_READER_SETTINGS_FILE_VERSION &&
+      version != PRE_EDGE_MARGINS_READER_SETTINGS_FILE_VERSION && version != READER_SETTINGS_FILE_VERSION) {
     file.close();
     LOG_DBG("ERS", "Reader settings version mismatch, using defaults");
     return data;
@@ -1505,14 +1536,30 @@ BookReaderSettingsData loadBookReaderSettingsFile(const std::string& cachePath,
     ok = readU8(file, data.dictionaryFontPointSize);
   }
   uint32_t overrideMask = 0;
-  if (ok && version >= PRE_IMAGE_GRAYSCALE_READER_SETTINGS_FILE_VERSION) {
+  // CrossInk custom: the 1.6.1-based custom firmware also wrote version 11, as
+  // the v10 layout plus the mask and bottom/right margin bytes (its SD-font bit
+  // was 18, edge bits 19/20). Upstream v11 has one byte after the mask instead.
+  const bool customLegacyV11 = ok && version == PRE_CHARACTER_SPACING_READER_SETTINGS_FILE_VERSION &&
+                               file.available() == static_cast<int>(sizeof(uint32_t) + 2);
+  if (customLegacyV11) {
+    uint32_t legacyMask = 0;
+    ok = readU32(file, legacyMask) && (legacyMask & ~((1U << 21) - 1)) == 0 &&
+         readU8(file, snapshot.screenMarginBottom) && readU8(file, snapshot.screenMarginRight);
+    overrideMask = legacyMask & ((1U << 18) - 1);
+    if (legacyMask & (1U << 18)) overrideMask |= SD_FONT_FAMILY_OVERRIDE;
+    if (legacyMask & (1U << 19)) overrideMask |= 1U << EDGE_MARGIN_FIRST_BIT;
+    if (legacyMask & (1U << 20)) overrideMask |= 1U << (EDGE_MARGIN_FIRST_BIT + 1);
+    snapshot.imageGrayscale = data.readerSettings.imageGrayscale;
+    if (ok) LOG_INF("ERS", "Migrated reader settings from the custom 1.6.1 format");
+  } else if (ok && version >= PRE_IMAGE_GRAYSCALE_READER_SETTINGS_FILE_VERSION) {
     const uint32_t validMask = version == PRE_IMAGE_GRAYSCALE_READER_SETTINGS_FILE_VERSION     ? (1U << 19) - 1
                                : version == PRE_CHARACTER_SPACING_READER_SETTINGS_FILE_VERSION ? (1U << 20) - 1
                                : version == PRE_PUBLISHER_FONTS_READER_SETTINGS_FILE_VERSION   ? (1U << 21) - 1
                                : version == PRE_TEXT_DARKNESS_READER_SETTINGS_FILE_VERSION     ? (1U << 22) - 1
                                : version == PRE_TWO_TONE_AA_READER_SETTINGS_FILE_VERSION       ? (1U << 23) - 1
                                : version == PRE_RULED_LINES_READER_SETTINGS_FILE_VERSION       ? (1U << 24) - 1
-                                                                                         : ALL_READER_SETTING_OVERRIDES;
+                               : version < READER_SETTINGS_FILE_VERSION ? PRE_EDGE_MARGIN_OVERRIDES
+                                                                        : ALL_READER_SETTING_OVERRIDES;
     ok = readU32(file, overrideMask) && (overrideMask & ~validMask) == 0;
     if (version == PRE_IMAGE_GRAYSCALE_READER_SETTINGS_FILE_VERSION) {
       // Version 10 used bit 18 for the SD font; the added field moves it to bit 19.
@@ -1521,7 +1568,7 @@ BookReaderSettingsData loadBookReaderSettingsFile(const std::string& cachePath,
       if (hasSdFontOverride) overrideMask |= SD_FONT_FAMILY_OVERRIDE;
     }
   }
-  if (ok && version >= PRE_CHARACTER_SPACING_READER_SETTINGS_FILE_VERSION) {
+  if (ok && !customLegacyV11 && version >= PRE_CHARACTER_SPACING_READER_SETTINGS_FILE_VERSION) {
     ok = readU8(file, snapshot.imageGrayscale);
   }
   if (ok && version >= PRE_PUBLISHER_FONTS_READER_SETTINGS_FILE_VERSION) {
@@ -1543,6 +1590,16 @@ BookReaderSettingsData loadBookReaderSettingsFile(const std::string& cachePath,
   uint8_t wordHoldAction = CrossPointSettings::WORD_HOLD_USE_GLOBAL;
   if (ok && version >= READER_SETTINGS_FILE_VERSION) {
     ok = readU8(file, wordHoldAction);
+  }
+  if (ok && version >= READER_SETTINGS_FILE_VERSION) {
+    ok = readU8(file, snapshot.screenMarginBottom) && readU8(file, snapshot.screenMarginRight);
+  } else if (ok && !customLegacyV11) {
+    // Older books stored one value per axis: bottom follows top, right follows left.
+    snapshot.screenMarginBottom = snapshot.screenMarginTop;
+    snapshot.screenMarginRight = snapshot.screenMarginLeft;
+    for (size_t i = 0; i < EDGE_MARGIN_LEGACY_BITS.size(); ++i) {
+      if (overrideMask & EDGE_MARGIN_LEGACY_BITS[i]) overrideMask |= 1U << (EDGE_MARGIN_FIRST_BIT + i);
+    }
   }
   file.close();
   if (!ok) {
@@ -1604,10 +1661,9 @@ bool saveBookReaderSettingsFile(const std::string& cachePath, const BookReaderSe
   const uint16_t clampedSeconds = clampAutoPageTurnIntervalSeconds(data.autoPageTurnSeconds);
   EpubReaderActivity::ReaderSettingsSnapshot normalizedReaderSettings = data.readerSettings;
   normalizedReaderSettings.epubRenderMode = normalizeRenderModeRaw(data.renderMode);
-  // Keep version 16 readable by older firmware when the book has no long-press override.
-  const bool hasWordHoldOverride = data.wordHoldAction <= CrossPointSettings::WORD_HOLD_ASK;
-  const uint8_t version =
-      hasWordHoldOverride ? READER_SETTINGS_FILE_VERSION : PRE_WORD_HOLD_ACTION_READER_SETTINGS_FILE_VERSION;
+  // CrossInk custom: always version 18; the word-hold byte (USE_GLOBAL when the
+  // book has no override) precedes the bottom/right edge margins.
+  const uint8_t version = READER_SETTINGS_FILE_VERSION;
   const bool ok =
       writeU8(file, version) && writeU8(file, flags) && writeU16(file, clampedSeconds) &&
       writeU8(file, normalizeRenderModeRaw(data.renderMode)) &&
@@ -1622,7 +1678,10 @@ bool saveBookReaderSettingsFile(const std::string& cachePath, const BookReaderSe
       writeU8(file, normalizedReaderSettings.textDarkness <= 2 ? normalizedReaderSettings.textDarkness : 0) &&
       writeU8(file, normalizedReaderSettings.twoToneTextAA != 0) &&
       writeU8(file, normalizedReaderSettings.ruledLines <= 3 ? normalizedReaderSettings.ruledLines : 0) &&
-      (!hasWordHoldOverride || writeU8(file, data.wordHoldAction));
+      writeU8(file, data.wordHoldAction <= CrossPointSettings::WORD_HOLD_ASK ? data.wordHoldAction
+                                                                             : CrossPointSettings::WORD_HOLD_USE_GLOBAL) &&
+      writeU8(file, normalizedReaderSettings.screenMarginBottom) &&
+      writeU8(file, normalizedReaderSettings.screenMarginRight);
   file.close();
   if (!ok) {
     LOG_ERR("ERS", "Short write saving reader settings");
@@ -6608,6 +6667,7 @@ void EpubReaderActivity::pageTurn(bool isForwardTurn, const char* source) {
         stats.totalPagesTurned++;
         globalStats.totalPagesTurned++;
       }
+      LastRead::markNow();
     }
   } else {
     recordCurrentPageReadingTime(source, /*deferStorage=*/true);

@@ -25,6 +25,7 @@
 #include "FileBrowserActionActivity.h"
 #include "FilenameFontSystem.h"
 #include "KOReaderCredentialStore.h"
+#include "FinishedBooksStore.h"
 #include "MappedInputManager.h"
 #include "activities/boot_sleep/ImageFolderIndex.h"
 #include "activities/network/StatsUploadActivity.h"
@@ -44,7 +45,10 @@
 #include "sync/BookSyncFile.h"
 #include "sync/SyncIds.h"
 #include "sync/SyncPending.h"
+#include "util/AuthorSort.h"
 #include "util/BookMoveUtils.h"
+#include "util/FolderOps.h"
+#include "util/FolderReadCounts.h"
 
 namespace fui = freeink::ui;
 
@@ -310,6 +314,7 @@ void FileBrowserActivity::loadFilesLocked() {
   swipeDelete.close();
   markFinishedRowsStale();
   usingIndex = false;
+  folderCounts.clear();
   clearIndexNameCache();
   fileListMemoryLimited = false;
   fileListReadFailed = false;
@@ -321,7 +326,8 @@ void FileBrowserActivity::loadFilesLocked() {
   }
 
   if (!overflow || fileListMemoryLimited) {
-    FsHelpers::sortFileList(files);
+    sortLoadedFiles();
+    precomputeFolderReadCounts();
     return;
   }
 
@@ -353,7 +359,48 @@ void FileBrowserActivity::loadFilesLocked() {
           static_cast<unsigned>(INDEX_THRESHOLD));
   overflow = false;
   loadFilesIntoVector(INDEX_THRESHOLD, overflow);
-  FsHelpers::sortFileList(files);
+  sortLoadedFiles();
+  precomputeFolderReadCounts();
+}
+
+void FileBrowserActivity::sortLoadedFiles() {
+  // Book ordering applies to the normal Books view; pickers keep name order.
+  // Folders above the in-memory limit use the on-card name index instead.
+  if (mode == Mode::Books && SETTINGS.fileBrowserSort == CrossPointSettings::FILE_BROWSER_SORT_AUTHOR) {
+    AuthorSort::sortFileList(files);
+  } else {
+    FsHelpers::sortFileList(files);
+  }
+}
+
+void FileBrowserActivity::onSlowFolderCountWalk(void* user) {
+  auto* self = static_cast<FileBrowserActivity*>(user);
+  if (self->folderCountPopupShown) return;
+  self->folderCountPopupShown = true;
+  GUI.drawPopup(self->renderer, tr(STR_LOADING));
+}
+
+void FileBrowserActivity::precomputeFolderReadCounts() {
+  if (mode != Mode::Books || !SETTINGS.fileBrowserFolderReadCount || usingIndex) return;
+  folderCountPopupShown = false;
+  folderCounts.assign(files.size(), FOLDER_COUNT_UNKNOWN);
+  // Each walk reports itself when slow; this also covers many small folders
+  // that add up to a noticeable delay together.
+  const unsigned long start = millis();
+  for (size_t i = 0; i < files.size(); ++i) {
+    const std::string& entry = files[i];
+    if (entry.empty() || entry.back() != '/') continue;
+    if (millis() - start > 300) onSlowFolderCountWalk(this);
+    FolderReadCounts::Counts counts;
+    if (FolderReadCounts::compute(normalizeDirectoryPath(buildFullPath(basepath, entry)), counts,
+                                  &FileBrowserActivity::onSlowFolderCountWalk, this)) {
+      folderCounts[i] = (static_cast<uint32_t>(counts.finished) << 16) | counts.total;
+    }
+  }
+}
+
+bool FileBrowserActivity::showsNewFolderRow() const {
+  return (mode == Mode::Books || mode == Mode::PickDirectory) && !fileListReadFailed && !fileListMemoryLimited;
 }
 
 size_t FileBrowserActivity::entryCount() const {
@@ -428,6 +475,10 @@ void FileBrowserActivity::onEnter() {
   selectorIndex = 0;
   showFileSelection = true;
 
+  if (mode == Mode::Books) {
+    FINISHED_BOOKS.warmUp();
+  }
+
   // If Confirm was held while this activity opened (typical when launched from a menu), ignore
   // its release — otherwise we'd immediately auto-open whatever is at index 0.
   lockNextConfirmRelease = mappedInput.isPressed(MappedInputManager::Button::Confirm);
@@ -459,7 +510,7 @@ void FileBrowserActivity::onEnter() {
 
   uiReady = false;
   visibleRows = 1;
-  topIndex = followListSelection(static_cast<int>(selectorIndex), 0, visibleRows, static_cast<int>(entryCount()));
+  topIndex = followListSelection(static_cast<int>(selectorIndex), 0, visibleRows, static_cast<int>(rowCount()));
   if (restoreSyncReturn && resume.fileBrowserPath == basepath) {
     const int count = static_cast<int>(entryCount());
     selectorIndex = static_cast<size_t>(std::clamp<int>(resume.selectedIndex, 0, std::max(0, count - 1)));
@@ -480,6 +531,8 @@ void FileBrowserActivity::onEnter() {
 void FileBrowserActivity::onExit() {
   Activity::onExit();
   files.clear();
+  folderCounts.clear();
+  folderCounts.shrink_to_fit();
   fileNameBuffer.reset();
   fileIndex.reset();
   indexEntry.reset();
@@ -517,10 +570,10 @@ void FileBrowserActivity::promptDeleteFile(const std::string& fullPath, const st
       // FreeInkUI rows. Do not replace their backing strings mid-build.
       RenderLock lock(*this);
       loadFilesLocked();
-      if (entryCount() == 0) {
+      if (rowCount() == 0) {
         selectorIndex = 0;
-      } else if (selectorIndex >= entryCount()) {
-        selectorIndex = entryCount() - 1;
+      } else if (selectorIndex >= rowCount()) {
+        selectorIndex = rowCount() - 1;
       }
     }
     requestUpdate(true);
@@ -572,10 +625,10 @@ void FileBrowserActivity::promptDeleteDirectory(const std::string& fullPath, con
       // buildListScreen() dereferences the list entries on the render task.
       RenderLock lock(*this);
       loadFilesLocked();
-      if (entryCount() == 0) {
+      if (rowCount() == 0) {
         selectorIndex = 0;
-      } else if (selectorIndex >= entryCount()) {
-        selectorIndex = entryCount() - 1;
+      } else if (selectorIndex >= rowCount()) {
+        selectorIndex = rowCount() - 1;
       }
     }
     requestUpdate(true);
@@ -591,6 +644,8 @@ void FileBrowserActivity::showDirectoryActionMenu(const std::string& entry, bool
   const std::string fullPath = normalizeDirectoryPath(buildFullPath(basepath, entry));
   const bool useDefaultFolders = isDefaultSleepFolderPath(fullPath) || isPreferredSleepFolder(fullPath);
   std::vector<FileBrowserActionActivity::MenuItem> items;
+  items.push_back({FileBrowserAction::Rename, StrId::STR_RENAME});
+  items.push_back({FileBrowserAction::MoveTo, StrId::STR_MOVE_TO});
   items.push_back({useDefaultFolders ? FileBrowserAction::ClearSleepFolder : FileBrowserAction::SetSleepFolder,
                    useDefaultFolders ? StrId::STR_USE_DEFAULT_SLEEP_FOLDERS : StrId::STR_SET_AS_SLEEP_FOLDER});
   items.push_back({FileBrowserAction::UploadFolderProgress, StrId::STR_FOLDER_SYNC});
@@ -625,6 +680,12 @@ void FileBrowserActivity::showDirectoryActionMenu(const std::string& entry, bool
                              case FileBrowserAction::ClearSleepFolder:
                                clearPreferredSleepFolder();
                                return;
+                             case FileBrowserAction::Rename:
+                               startRenameFolder(fullPath, entry);
+                               return;
+                             case FileBrowserAction::MoveTo:
+                               startMoveFolder(fullPath);
+                               return;
                              case FileBrowserAction::SyncProgress:
                              case FileBrowserAction::DeleteCache:
                              case FileBrowserAction::ToggleBookStatsTracking:
@@ -643,7 +704,6 @@ void FileBrowserActivity::showDirectoryActionMenu(const std::string& entry, bool
                              case FileBrowserAction::EpubRenderMode:
                              case FileBrowserAction::ResetReaderSettings:
                              case FileBrowserAction::SendNearby:
-                             case FileBrowserAction::Rename:
                                return;
                            }
                          });
@@ -758,6 +818,7 @@ bool FileBrowserActivity::isPinnedBootFavorite(const std::string& fullPath) cons
 void FileBrowserActivity::showFileActionMenu(const std::string& entry, bool ignoreInitialConfirmRelease) {
   const std::string fullPath = buildFullPath(basepath, entry);
   std::vector<FileBrowserActionActivity::MenuItem> items = BookActions::buildBookActionItems(fullPath, false);
+  items.insert(items.begin(), {FileBrowserAction::MoveTo, StrId::STR_MOVE_TO});
   items.insert(items.begin(), {FileBrowserAction::Rename, StrId::STR_RENAME});
 
   if (BookActions::canSendNearby(fullPath)) {
@@ -822,6 +883,9 @@ void FileBrowserActivity::showFileActionMenu(const std::string& entry, bool igno
             return;
           case FileBrowserAction::Rename:
             startRenameFile(fullPath, entry);
+            return;
+          case FileBrowserAction::MoveTo:
+            startMoveFile(fullPath);
             return;
           case FileBrowserAction::SendNearby:
             activityManager.goToNearbyBookSend(fullPath, false);
@@ -889,7 +953,7 @@ void FileBrowserActivity::showFileActionMenu(const std::string& entry, bool igno
             {
               RenderLock lock(*this);
               loadFilesLocked();
-              selectorIndex = entryCount() == 0 ? 0 : std::min(selectorIndex, entryCount() - 1);
+              selectorIndex = rowCount() == 0 ? 0 : std::min(selectorIndex, rowCount() - 1);
             }
             requestUpdate(true);
             return;
@@ -976,10 +1040,13 @@ void FileBrowserActivity::startRenameFile(const std::string& fullPath, const std
 }
 
 void FileBrowserActivity::renameFile(const std::string& oldPath, const std::string& oldEntry,
-                                     const std::string& newStem, const std::string& extension) {
+                                     const std::string& typedStem, const std::string& extension) {
+  // FAT/exFAT reject : ? * " < > | — swap them for readable look-alikes.
+  const std::string newStem = FolderOps::sanitizeUserName(typedStem);
   const std::string newEntry = newStem + extension;
-  if (newEntry.size() >= NAME_BUFFER_SIZE || !FsHelpers::isSafePathComponent(newEntry)) {
+  if (newStem.empty() || newEntry.size() >= NAME_BUFFER_SIZE || !FsHelpers::isSafePathComponent(newEntry)) {
     LOG_ERR("FileBrowser", "Invalid rename target: %s", newEntry.c_str());
+    showToast(tr(STR_ACTION_FAILED));
     return;
   }
   if (newEntry == utf8ComposeNfc(oldEntry)) return;
@@ -988,6 +1055,7 @@ void FileBrowserActivity::renameFile(const std::string& oldPath, const std::stri
   const std::string newPath = (parentPath == "/" ? parentPath : parentPath + "/") + newEntry;
   if (Storage.exists(newPath.c_str())) {
     LOG_ERR("FileBrowser", "Rename target already exists: %s", newPath.c_str());
+    showToast(tr(STR_NAME_EXISTS));
     return;
   }
 
@@ -996,6 +1064,8 @@ void FileBrowserActivity::renameFile(const std::string& oldPath, const std::stri
       migration != BookMoveUtils::RenameMigrationResult::KeepRenamed) {
     LOG_ERR("FileBrowser", "Could not rename file while preserving reader state: %s -> %s", oldPath.c_str(),
             newPath.c_str());
+    showToast(migration == BookMoveUtils::RenameMigrationResult::DestinationStateExists ? tr(STR_NAME_EXISTS)
+                                                                                        : tr(STR_ACTION_FAILED));
     return;
   }
   if (migration == BookMoveUtils::RenameMigrationResult::KeepRenamed) {
@@ -1011,13 +1081,181 @@ void FileBrowserActivity::renameFile(const std::string& oldPath, const std::stri
     RenderLock lock(*this);
     loadFilesLocked();
     selectorIndex = findEntry(newEntry);
-    if (entryCount() > 0 && selectorIndex >= entryCount()) selectorIndex = entryCount() - 1;
-    topIndex = followListSelection(static_cast<int>(selectorIndex), 0, visibleRows, static_cast<int>(entryCount()));
+    if (rowCount() > 0 && selectorIndex >= rowCount()) selectorIndex = rowCount() - 1;
+    topIndex = followListSelection(static_cast<int>(selectorIndex), 0, visibleRows, static_cast<int>(rowCount()));
     listNav.reset(static_cast<int>(selectorIndex));
     listNav.top = topIndex;
     listNav.visibleRows = visibleRows;
   }
   requestUpdate(true);
+}
+
+void FileBrowserActivity::showToast(const char* message) {
+  BookActions::drawToast(renderer, message);
+  delay(900);
+  requestUpdate(true);
+}
+
+void FileBrowserActivity::reloadAndSelect(const std::string& entryName) {
+  {
+    RenderLock lock(*this);
+    loadFilesLocked();
+    selectorIndex = entryName.empty() ? 0 : findEntry(entryName);
+    if (rowCount() > 0 && selectorIndex >= rowCount()) selectorIndex = rowCount() - 1;
+    topIndex = followListSelection(static_cast<int>(selectorIndex), 0, visibleRows, static_cast<int>(rowCount()));
+    listNav.reset(static_cast<int>(selectorIndex));
+    listNav.top = topIndex;
+    listNav.visibleRows = visibleRows;
+  }
+  requestUpdate(true);
+}
+
+void FileBrowserActivity::promptNewFolder() {
+  auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_NEW_FOLDER), "",
+                                                           NAME_BUFFER_SIZE - 2, InputType::Text, 1);
+  if (!keyboard) {
+    LOG_ERR("FileBrowser", "OOM: new folder keyboard");
+    return;
+  }
+  startActivityForResult(std::move(keyboard), [this](const ActivityResult& result) {
+    if (result.isCancelled) return;
+    const auto* keyboardResult = std::get_if<KeyboardResult>(&result.data);
+    if (!keyboardResult) return;
+    const std::string name = FolderOps::sanitizeUserName(keyboardResult->text);
+    std::string newPath;
+    switch (FolderOps::createFolder(normalizeDirectoryPath(basepath), name, newPath)) {
+      case FolderOps::Result::Ok:
+        reloadAndSelect(name + "/");
+        return;
+      case FolderOps::Result::Exists:
+        showToast(tr(STR_NAME_EXISTS));
+        return;
+      default:
+        showToast(tr(STR_ACTION_FAILED));
+        return;
+    }
+  });
+}
+
+void FileBrowserActivity::startRenameFolder(const std::string& fullPath, const std::string& entry) {
+  std::string current = entry;
+  if (!current.empty() && current.back() == '/') current.pop_back();
+  current = utf8ComposeNfc(current);
+  auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_RENAME), current,
+                                                           NAME_BUFFER_SIZE - 2, InputType::Text, 1);
+  if (!keyboard) {
+    LOG_ERR("FileBrowser", "OOM: folder rename keyboard");
+    return;
+  }
+  startActivityForResult(std::move(keyboard), [this, fullPath, current](const ActivityResult& result) {
+    if (result.isCancelled) return;
+    const auto* keyboardResult = std::get_if<KeyboardResult>(&result.data);
+    if (!keyboardResult) return;
+    const std::string name = FolderOps::sanitizeUserName(keyboardResult->text);
+    if (name.empty()) {
+      showToast(tr(STR_ACTION_FAILED));
+      return;
+    }
+    if (name == current) return;
+    const std::string parent = FsHelpers::extractFolderPath(fullPath);
+    const std::string target = (parent == "/" ? parent : parent + "/") + name;
+    GUI.drawPopup(renderer, tr(STR_LOADING));
+    size_t moved = 0;
+    size_t failed = 0;
+    const auto r = FolderOps::relocateFolder(fullPath, target, moved, failed);
+    if (r == FolderOps::Result::Exists) {
+      showToast(tr(STR_NAME_EXISTS));
+    } else if (r == FolderOps::Result::Partial || r == FolderOps::Result::Failed) {
+      char msg[96];
+      snprintf(msg, sizeof(msg), tr(STR_MOVE_PARTIAL), static_cast<unsigned>(failed));
+      showToast(msg);
+    } else if (r != FolderOps::Result::Ok) {
+      showToast(tr(STR_ACTION_FAILED));
+    }
+    reloadAndSelect(name + "/");
+  });
+}
+
+void FileBrowserActivity::pickDestinationFolder(const std::string& startPath,
+                                                void (*onPicked)(FileBrowserActivity*, const std::string&,
+                                                                 const std::string&),
+                                                const std::string& sourcePath) {
+  auto picker = makeUniqueNoThrow<FileBrowserActivity>(renderer, mappedInput, startPath, Mode::PickDirectory);
+  if (!picker) {
+    LOG_ERR("FileBrowser", "OOM: move destination picker");
+    return;
+  }
+  picker->setPickTitle(StrId::STR_MOVE_HERE_TITLE, StrId::STR_MOVE_HERE);
+  startActivityForResult(std::move(picker), [this, onPicked, sourcePath](const ActivityResult& result) {
+    if (result.isCancelled) {
+      // The picker may have created folders; show them.
+      reloadAndSelect("");
+      return;
+    }
+    const auto* picked = std::get_if<FilePathResult>(&result.data);
+    if (!picked) return;
+    onPicked(this, sourcePath, picked->path);
+  });
+}
+
+void FileBrowserActivity::startMoveFile(const std::string& fullPath) {
+  pickDestinationFolder(normalizeDirectoryPath(basepath), &FileBrowserActivity::onFilePicked, fullPath);
+}
+
+void FileBrowserActivity::onFilePicked(FileBrowserActivity* self, const std::string& sourcePath,
+                                       const std::string& destDir) {
+  std::string newPath;
+  switch (FolderOps::moveFile(sourcePath, normalizeDirectoryPath(destDir), newPath)) {
+    case FolderOps::Result::Ok:
+      self->showToast(tr(STR_MOVED_TOAST));
+      break;
+    case FolderOps::Result::Exists:
+      self->showToast(tr(STR_NAME_EXISTS));
+      break;
+    case FolderOps::Result::InvalidTarget:
+      break;  // picked the folder it is already in
+    default:
+      self->showToast(tr(STR_ACTION_FAILED));
+      break;
+  }
+  self->reloadAndSelect("");
+}
+
+void FileBrowserActivity::startMoveFolder(const std::string& fullPath) {
+  pickDestinationFolder(FsHelpers::extractFolderPath(fullPath), &FileBrowserActivity::onFolderPicked, fullPath);
+}
+
+void FileBrowserActivity::onFolderPicked(FileBrowserActivity* self, const std::string& sourcePath,
+                                         const std::string& destDir) {
+  const std::string dest = normalizeDirectoryPath(destDir);
+  const size_t slash = sourcePath.rfind('/');
+  const std::string name = sourcePath.substr(slash + 1);
+  const std::string target = (dest == "/" ? dest : dest + "/") + name;
+  if (target == sourcePath) {
+    self->reloadAndSelect(name + "/");
+    return;
+  }
+  GUI.drawPopup(self->renderer, tr(STR_LOADING));
+  size_t moved = 0;
+  size_t failed = 0;
+  switch (FolderOps::relocateFolder(sourcePath, target, moved, failed)) {
+    case FolderOps::Result::Ok:
+      self->showToast(tr(STR_MOVED_TOAST));
+      break;
+    case FolderOps::Result::Exists:
+      self->showToast(tr(STR_NAME_EXISTS));
+      break;
+    case FolderOps::Result::InvalidTarget:
+      self->showToast(tr(STR_MOVE_NOT_POSSIBLE));
+      break;
+    default: {
+      char msg[96];
+      snprintf(msg, sizeof(msg), tr(STR_MOVE_PARTIAL), static_cast<unsigned>(failed));
+      self->showToast(msg);
+      break;
+    }
+  }
+  self->reloadAndSelect("");
 }
 
 void FileBrowserActivity::toggleHiddenFiles() {
@@ -1036,8 +1274,8 @@ void FileBrowserActivity::toggleHiddenFiles() {
 
     loadFilesLocked();
     selectorIndex = currentEntry.empty() ? 0 : findEntry(currentEntry);
-    if (entryCount() > 0 && selectorIndex >= entryCount()) {
-      selectorIndex = entryCount() - 1;
+    if (rowCount() > 0 && selectorIndex >= rowCount()) {
+      selectorIndex = rowCount() - 1;
     }
   }
   requestUpdate();
@@ -1069,9 +1307,14 @@ void FileBrowserActivity::onRowEvent(const fui::ActionEvent& event, void* user) 
     RenderLock lock(*self);
     if (event.value < 0) return;
     const size_t row = self->actionWindowFirst + static_cast<size_t>(event.value);
-    if (row >= self->entryCount()) return;
+    if (row >= self->rowCount()) return;
     self->selectorIndex = row;
-    entry = self->entryNameAt(self->selectorIndex);
+    if (self->isEntryRow(row)) entry = self->entryNameAt(self->selectorIndex);
+  }
+  if (entry.empty()) {
+    self->app.clearTapFlash();
+    if (!event.longPress) self->activateSelected();
+    return;
   }
   if (event.longPress && self->mode == Mode::Books) {
     self->showFileSelection = true;
@@ -1123,11 +1366,10 @@ void FileBrowserActivity::openSettings() {
           }
           loadFilesLocked();
           selectorIndex = selectedEntry.empty() ? 0 : findEntry(selectedEntry);
-          if (entryCount() > 0 && selectorIndex >= entryCount()) {
-            selectorIndex = entryCount() - 1;
+          if (rowCount() > 0 && selectorIndex >= rowCount()) {
+            selectorIndex = rowCount() - 1;
           }
-          topIndex =
-              followListSelection(static_cast<int>(selectorIndex), 0, visibleRows, static_cast<int>(entryCount()));
+          topIndex = followListSelection(static_cast<int>(selectorIndex), 0, visibleRows, static_cast<int>(rowCount()));
           listNav.reset(static_cast<int>(selectorIndex));
           listNav.top = topIndex;
           listNav.visibleRows = visibleRows;
@@ -1136,12 +1378,27 @@ void FileBrowserActivity::openSettings() {
       });
 }
 
+void FileBrowserActivity::selectCurrentFolder() {
+  ActivityResult result{FilePathResult{normalizeDirectoryPath(basepath)}};
+  result.isCancelled = false;
+  setResult(std::move(result));
+  finish();
+}
+
 void FileBrowserActivity::activateSelected() {
   if (lockNextConfirmRelease) {
     lockNextConfirmRelease = false;
     return;
   }
-  if (entryCount() == 0) return;
+  if (isSelectHereRow(selectorIndex)) {
+    selectCurrentFolder();
+    return;
+  }
+  if (isNewFolderRow(selectorIndex)) {
+    promptNewFolder();
+    return;
+  }
+  if (!isEntryRow(selectorIndex)) return;
 
   const std::string entry = entryNameAt(selectorIndex);
   const bool isDirectory = (entry.back() == '/');
@@ -1208,13 +1465,6 @@ void FileBrowserActivity::loop() {
     }
   }
 
-  // In directory-picker mode the fourth front button selects the folder shown
-  // in the path band; Confirm continues to descend into the highlighted child.
-  if (mode == Mode::PickDirectory && mappedInput.wasReleased(MappedInputManager::Button::Right)) {
-    selectDirectory();
-    return;
-  }
-
   // Long press BACK (1s+) toggles hidden files (Books mode only).
   // In firmware-pick mode we keep navigation simple: short Back = up dir / cancel.
   if (mode == Mode::Books && !longPressBackHandled && mappedInput.isPressed(MappedInputManager::Button::Back) &&
@@ -1229,8 +1479,8 @@ void FileBrowserActivity::loop() {
     return;
   }
 
-  const int listSize = static_cast<int>(entryCount());
-  if (entryCount() > 0) {
+  const int listSize = static_cast<int>(rowCount());
+  if (isEntryRow(selectorIndex)) {
     const std::string entry = entryNameAt(selectorIndex);
     const bool isDirectory = (entry.back() == '/');
     if (mode == Mode::Books && !longPressConfirmHandled && mappedInput.isPressed(MappedInputManager::Button::Confirm) &&
@@ -1372,14 +1622,7 @@ void FileBrowserActivity::loop() {
     }
     moveSelection(previousIndex);
   };
-  if (mode == Mode::PickDirectory) {
-    // The front-right button selects this folder. Keep navigation on the side
-    // buttons so the remaining front-left button is not a misleading one-way control.
-    buttonNavigator.onRelease({MappedInputManager::Button::Down}, moveNext);
-    buttonNavigator.onRelease({MappedInputManager::Button::Up}, movePrevious);
-    buttonNavigator.onContinuous({MappedInputManager::Button::Down}, pageNext);
-    buttonNavigator.onContinuous({MappedInputManager::Button::Up}, pagePrevious);
-  } else {
+  {
     buttonNavigator.onNextRelease(moveNext);
     buttonNavigator.onPreviousRelease(movePrevious);
     buttonNavigator.onNextContinuous(pageNext);
@@ -1399,7 +1642,7 @@ void FileBrowserActivity::navigateBack() {
       const std::string dirName = oldPath.substr(oldPath.find_last_of('/') + 1) + "/";
       selectorIndex = findEntry(dirName);
       showFileSelection = true;
-      topIndex = followListSelection(static_cast<int>(selectorIndex), 0, visibleRows, static_cast<int>(entryCount()));
+      topIndex = followListSelection(static_cast<int>(selectorIndex), 0, visibleRows, static_cast<int>(rowCount()));
     }
     requestUpdate();
   } else if (mode != Mode::Books) {
@@ -1522,7 +1765,7 @@ void FileBrowserActivity::buildListScreen(UiApp::ScreenType& screen) {
     renderer.drawText(renderer.filenameFontId(SMALL_FONT_ID), band.x + metrics.contentSidePadding, pathY, pathDisplay);
   }
 
-  const size_t totalEntries = entryCount();
+  const size_t totalEntries = rowCount();
   if (totalEntries == 0) {
     const char* emptyMessage =
         fileListMemoryLimited
@@ -1565,10 +1808,43 @@ void FileBrowserActivity::buildListScreen(UiApp::ScreenType& screen) {
   items.reserve(drawCount);
   for (size_t i = 0; i < drawCount; i++) {
     const size_t entryIndex = static_cast<size_t>(topIndex) + i;
+    if (!isEntryRow(entryIndex)) {
+      const bool selectHere = isSelectHereRow(entryIndex);
+      names[i] = selectHere ? I18N.get(pickRowLabelId) : tr(STR_NEW_FOLDER);
+      fui::ListItem item;
+      item.label = names[i].c_str();
+      item.icon = selectHere ? fui::bitmapFromIcon(twoLineRows ? icon_move_here_32 : icon_move_here_24)
+                             : fui::bitmapFromIcon(twoLineRows ? icon_folder_plus_32 : icon_folder_plus_24);
+      item.actionValue = static_cast<int16_t>(usesVirtualList ? entryIndex : i);
+      items.push_back(item);
+      continue;
+    }
     const std::string entry = entryNameAt(entryIndex);
     names[i] = getFileName(entry);
     if (SETTINGS.hideFileExtension == 0) values[i] = getFileExtension(entry);
     const std::string fullPath = buildFullPath(basepath, entry);
+    const bool isDirectoryRow = entry.back() == '/';
+    if (isDirectoryRow && mode == Mode::Books && SETTINGS.fileBrowserFolderReadCount) {
+      FolderReadCounts::Counts counts;
+      bool known = false;
+      if (!usingIndex) {
+        // Counted in loadFilesLocked().
+        const uint32_t packed = entryIndex < folderCounts.size() ? folderCounts[entryIndex] : FOLDER_COUNT_UNKNOWN;
+        known = packed != FOLDER_COUNT_UNKNOWN;
+        counts.finished = static_cast<uint16_t>(packed >> 16);
+        counts.total = static_cast<uint16_t>(packed & 0xFFFFu);
+      } else {
+        // Very large folders (FileIndex mode) count lazily per visible row and
+        // then hit the shared cache.
+        known = FolderReadCounts::compute(normalizeDirectoryPath(fullPath), counts);
+      }
+      if (known && counts.total > 0) {
+        char countText[16];
+        snprintf(countText, sizeof(countText), "%u/%u", static_cast<unsigned>(counts.finished),
+                 static_cast<unsigned>(counts.total));
+        values[i] = countText;
+      }
+    }
     if (isPinnedBootFavorite(fullPath)) {
       values[i] = values[i].empty() ? "⏻" : "⏻ " + values[i];
     }
@@ -1634,7 +1910,7 @@ void FileBrowserActivity::render(RenderLock&&) {
       mode == Mode::PickFirmware
           ? std::string(tr(STR_SELECT_FIRMWARE_FILE))
           : (mode == Mode::PickDirectory
-                 ? std::string(tr(STR_SELECT_RECEIVE_FOLDER))
+                 ? std::string(I18N.get(pickTitleId))
                  : ((basepath == "/") ? std::string(tr(STR_SD_CARD)) : basepath.substr(basepath.rfind('/') + 1)));
   // Header via GUI.drawHeader (already FreeInkUI-themed) for the battery
   // indicator; the rest of the screen renders through the app.
@@ -1657,18 +1933,21 @@ void FileBrowserActivity::render(RenderLock&&) {
   }
   uiReady = true;
 
-  const size_t visibleEntries = entryCount();
+  const size_t visibleEntries = rowCount();
   const auto backLabel = (basepath == "/") ? (mode == Mode::Books ? mappedInput.withBackArrow(tr(STR_HOME))
                                                                   : mappedInput.withBackArrow(tr(STR_BACK)))
                                            : mappedInput.withBackArrow(tr(STR_BACK));
   // In PickFirmware mode, Confirm on a .bin returns the path to the caller (not "open"); show
   // STR_SELECT instead. Directories in the same picker still descend, so keep STR_OPEN there.
   const bool selectingFirmwareFile =
-      mode == Mode::PickFirmware && visibleEntries > 0 && std::string(entryNameAt(selectorIndex)).back() != '/';
-  const char* confirmLabel = visibleEntries == 0 ? "" : (selectingFirmwareFile ? tr(STR_SELECT) : tr(STR_OPEN));
-  const auto labels = mappedInput.mapLabels(
-      backLabel, confirmLabel, visibleEntries == 0 || mode == Mode::PickDirectory ? "" : tr(STR_DIR_UP),
-      mode == Mode::PickDirectory ? tr(STR_SELECT) : (visibleEntries == 0 ? "" : tr(STR_DIR_DOWN)));
+      mode == Mode::PickFirmware && isEntryRow(selectorIndex) && std::string(entryNameAt(selectorIndex)).back() != '/';
+  const char* confirmLabel = visibleEntries == 0
+                                 ? ""
+                                 : ((selectingFirmwareFile || isSelectHereRow(selectorIndex))
+                                        ? tr(STR_SELECT)
+                                        : (isNewFolderRow(selectorIndex) ? tr(STR_CREATE_FOLDER_HINT) : tr(STR_OPEN)));
+  const auto labels = mappedInput.mapLabels(backLabel, confirmLabel, visibleEntries == 0 ? "" : tr(STR_DIR_UP),
+                                            visibleEntries == 0 ? "" : tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 
   if (!mappedInput.hasTouch() && mode == Mode::Books && basepath == "/") {
