@@ -437,6 +437,8 @@ void forEachBaseSetting(SettingVisitor visitor, void* context) {
         KOREADER_STORE.saveToFile();
       },
       "koSyncBehavior", StrId::STR_SYNC_SERVER));
+  add(SettingInfo::Toggle(StrId::STR_AUTO_SYNC_ON_SLEEP, &CrossPointSettings::autoSyncOnSleep, "autoSyncOnSleep",
+                          StrId::STR_SYNC_SERVER));
 
   // Legacy fields stay in JSON for one-time status bar migration; the web
   // editor uses /api/status-bars instead of exposing these controls.

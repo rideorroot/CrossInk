@@ -761,6 +761,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t quickResumeSleepScreen = QUICK_RESUME_NEVER;
   // Master switch for automatic reading statistics; Time Left pace remains independent.
   uint8_t trackReadingStats = 1;
+  // CrossInk custom: push pending reading progress to the sync server when the
+  // reader goes to sleep, retrying every two hours while it could not reach it.
+  uint8_t autoSyncOnSleep = 0;
 
   ~CrossPointSettings() = default;
 

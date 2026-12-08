@@ -124,6 +124,7 @@ inline esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return ESP_SLEEP_
 #include "fontIds.h"
 #include "network/UsbSerialFileTransfer.h"
 #include "platform/UsbSerialJtagHandoff.h"
+#include "sync/BackgroundSync.h"
 #include "util/PluginBundle.h"
 #ifdef SIMULATOR
 #include <SimulatorLifecycle.h>
@@ -1300,6 +1301,12 @@ void enterDeepSleep(bool fromTimeout) {
   BatteryDiagnosticLog::record(BatteryDiagnosticLog::Event::Sleep, BoardConfig::ACTIVE.name);
   std::optional<RenderLock> storageSleepLock;
   if (!RenderLock::heldByCurrentTask()) storageSleepLock.emplace();
+  // CrossInk custom: push pending reading positions while the sleep screen is
+  // already up, under the render lock so nothing else touches the card. Runs
+  // before storage stops, since it reads the books and the pending list.
+  // Without a saved network in range it schedules a retry.
+  BackgroundSync::resetRetryBudget();
+  const BackgroundSync::Outcome autoSyncOutcome = BackgroundSync::run();
   libraryScanSleepToken.save(!library::libraryIndexNeedsRefresh());
   // Flush and stop SDMMC before cutting rails or isolating the bus pads.
 #if FREEINK_DEVICE_PICCO && CROSSINK_BATTERY_DIAG_LOG
@@ -1341,6 +1348,7 @@ void enterDeepSleep(bool fromTimeout) {
   putTiltSensorToSleepForDeepSleep();
   display.deepSleep();
   mirrorWakeShortPressToNvs();
+  BackgroundSync::scheduleNextWake(autoSyncOutcome);
   LOG_DBG("MAIN", "Entering deep sleep");
 
 #if FREEINK_DEVICE_PICCO
@@ -1400,6 +1408,22 @@ void setupDisplayAndFonts(const bool seamless, const bool loadReaderResources, c
   }
   // Startup notices and minimal-network screens use translated UI text too.
   filenameFontSystem.ensureLoaded(renderer);
+}
+
+// CrossInk custom: a timer wake armed by BackgroundSync. The panel keeps the
+// sleep screen (it is never initialized here), so the reader looks asleep the
+// whole time: load the sync settings, upload, and go straight back to sleep.
+static void runScheduledSyncWake() {
+  LOG_INF("AUTOSYNC", "Timer wake: background sync");
+  SETTINGS.loadFromFile();
+  KOREADER_STORE.loadFromFile();
+  const BackgroundSync::Outcome outcome = BackgroundSync::run();
+  // setup() already restored the library index from its sleep token; keep it
+  // for the next real wake.
+  libraryScanSleepToken.save(!library::libraryIndexNeedsRefresh());
+  if (!Storage.shutdown()) LOG_ERR("AUTOSYNC", "SD shutdown failed before sleeping again");
+  BackgroundSync::scheduleNextWake(outcome);
+  powerManager.startDeepSleep(gpio);
 }
 
 void setup() {
@@ -1508,8 +1532,7 @@ void setup() {
   const uint16_t wakeHoldMs = readWakeHoldMsFromNvs();
   const bool shortPressWakes = readWakeShortPressFromNvs() || wakeHoldMs == 0;
   if (wakeupReason == HalGPIO::WakeupReason::PowerButton && !usbSleepWake &&
-      !(FREEINK_DEVICE_PICCO && gpio.isUsbConnected()) &&
-      !gpio.verifyPowerButtonWakeup(shortPressWakes, wakeHoldMs)) {
+      !(FREEINK_DEVICE_PICCO && gpio.isUsbConnected()) && !gpio.verifyPowerButtonWakeup(shortPressWakes, wakeHoldMs)) {
     LOG_DBG("MAIN", "Power-button wake not held through verification, sleeping");
     powerManager.startDeepSleep(gpio);
   }
@@ -1640,6 +1663,10 @@ void setup() {
   }
   if (!FilePublication::recoverAtBoot()) LOG_ERR("MAIN", "Interrupted SD transfer needs recovery");
   logBootHeap("storage ready");
+  if (BackgroundSync::isScheduledWake()) {
+    runScheduledSyncWake();
+    return;
+  }
   display.startBegin();
 
   HalSystem::checkPanic();
