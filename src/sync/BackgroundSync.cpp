@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "CrossPointSettings.h"
+#include "HalClock.h"
 #include "WifiCredentialStore.h"
 #include "network/ReadingSyncUpload.h"
 #include "network/WifiUtils.h"
@@ -213,6 +214,16 @@ Outcome run() {
     return Outcome::Retry;
   }
   LOG_INF("AUTOSYNC", "Connected; uploading %u position(s)", static_cast<unsigned>(books.size()));
+
+  // [Custom] Wi-Fi is up anyway: refresh the RTC so a clock that lost its time
+  // (or drifted) is corrected without a manual Sync Date/Time.
+  if (halClock.isAvailable()) {
+    if (halClock.syncFromNTP()) {
+      LOG_INF("AUTOSYNC", "RTC refreshed from NTP");
+    } else {
+      LOG_INF("AUTOSYNC", "RTC refresh from NTP failed");
+    }
+  }
 
   char ownId[32] = {};
   KOReaderSyncClient::readerId(ownId, sizeof(ownId));

@@ -767,7 +767,11 @@ void WifiSelectionActivity::checkConnectionStatus() {
 
     // Sync RTC from NTP on the first successful WiFi connection only. Users can force a re-sync from
     // Settings > System > Device > Sync Date/Time Now.
-    if (halClock.isAvailable() && (!SETTINGS.clockHasBeenSynced || !SETTINGS.clockDateHasBeenSynced)) {
+    // [Custom] Also re-sync whenever the RTC has no valid date (e.g. its chip lost power).
+    uint16_t rtcYear;
+    uint8_t rtcMonth, rtcDay, rtcHour, rtcMinute;
+    const bool rtcValid = halClock.getDateTime(rtcYear, rtcMonth, rtcDay, rtcHour, rtcMinute);
+    if (halClock.isAvailable() && (!rtcValid || !SETTINGS.clockHasBeenSynced || !SETTINGS.clockDateHasBeenSynced)) {
       if (halClock.syncFromNTP()) {
         SETTINGS.clockHasBeenSynced = 1;
         SETTINGS.clockDateHasBeenSynced = 1;

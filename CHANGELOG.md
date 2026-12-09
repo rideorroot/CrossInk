@@ -11,6 +11,7 @@
 - Stats sleep screens show "Last read on <date> <time>" as a small footnote.
 - Controls > Power Button > Wake Hold Time (Instant to 0.5 s).
 - Sync Server > Auto Sync When Sleeping: going to sleep uploads changed reading positions over a saved Wi-Fi network, with the sleep screen left in place. Out of range of every saved network, the X3/X4 wakes silently every 2 hours to try again (for up to 3 days). A position another reader has moved further ahead is left for a manual sync.
+- The clock is refreshed from the internet during the sleep sync, and on any WiFi connection while the clock has no valid time.
 
 ### Changed
 

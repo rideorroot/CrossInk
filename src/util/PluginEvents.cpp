@@ -25,6 +25,7 @@ static uint32_t esp_random() { return std::random_device{}(); }
 #include <vector>
 
 #include "CrossPointSettings.h"
+#include "HalClock.h"
 #include "PluginEventOutbox.h"
 #include "PluginHttp.h"
 #include "PluginLocations.h"
@@ -570,6 +571,11 @@ void deliverSleepEvents() {
     }
   }
   if (WiFi.status() == WL_CONNECTED) {
+    // [Custom] WiFi is already up for the sleep sync, so refresh the RTC too.
+    // One NTP round trip; this also heals a clock whose chip lost its time.
+    if (halClock.isAvailable() && halClock.syncFromNTP()) {
+      LOG_INF("PEVT", "RTC refreshed from NTP at sleep entry");
+    }
     const uint32_t deadline = millis() + 10000;
     drainQueued(nullptr, MAX_EVENT_PLUGINS, DrainMode::Sleep, deadline);
     drainQueued(nullptr, MAX_SLEEP_CONNECT_DELIVERIES, DrainMode::Connect, deadline);
