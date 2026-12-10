@@ -12,5 +12,5 @@
     "built_from": "crossink-custom @ ca22586 (owner ported custom features onto v2.0.0 on 2026-12-03 as one squashed commit; old 1.6.1-based branch kept as crossink-custom-v1.6.1-backup)"
   },
   "custom_branch": "crossink-custom",
-  "last_check": "2026-12-07"
+  "last_check": "2026-12-10"
 }
